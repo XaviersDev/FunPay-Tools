@@ -9,7 +9,6 @@
   const API = 'https://fpt-promo.starobinskiy01.workers.dev';
   const PROMO_END = Date.parse('2027-01-30T23:59:59+03:00');
   const GIFT_DAYS = 3;
-  const CHECK_DELAY_MS = 26.52671488 * 1000; // столько ждём "проверку подписки"
   const CHANNEL = 'FPTools';
   const GROUP = 'funpay_community_chat';
   const DONATE_URL = 'https://funpay.tools/donate';
@@ -249,10 +248,6 @@
       </div>`;
   }
 
-  function checkingHTML(id) {
-    return `<div class="fpt-checking" id="${id}"><span>Проверяю подписку…</span><div class="fpt-checking-bar"><i></i></div></div>`;
-  }
-
   async function render() {
     const root = document.getElementById('fptAccountRoot');
     if (!root) return;
@@ -302,7 +297,7 @@
         <div class="fpt-steps">
           ${stepHTML(1, s1, 'Подпишись на канал', '@' + CHANNEL,
             s1 === 'todo' ? `<button class="btn" id="fptStepChannel">Подписаться</button>` : '')}
-          ${stepHTML(2, s2, 'Вступи в чат', '@' + GROUP + (s2 === 'todo' ? '. Если ты уже там, выйди и зайди снова.' : ''),
+          ${stepHTML(2, s2, 'Вступи в чат', '@' + GROUP,
             s2 === 'todo' ? `<button class="btn" id="fptStepGroup">Вступить</button>` : '')}
           ${stepHTML(3, s3, 'Собери стиль и забери ник',
             s3 === 'todo' ? 'Открой генератор, настрой цвета и анимацию, скопируй ключ и вставь его сюда.' : '',
@@ -336,23 +331,13 @@
     el.classList.toggle('fpt-msg-err', !!isErr);
   }
 
-  async function runCheck(btn) {
-    const holder = btn.parentElement;
-    btn.remove();
-    holder.insertAdjacentHTML('beforeend', checkingHTML('fptChecking'));
-    const bar = holder.querySelector('.fpt-checking-bar i');
-    bar.style.transition = `width ${CHECK_DELAY_MS}ms linear`;
-    requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = '100%'; }));
-    await sleep(CHECK_DELAY_MS);
-  }
-
   function bind(root, fpid) {
+    // подписку не проверяем: открываем канал или чат и сразу пускаем дальше
     const ch = $('#fptStepChannel', root);
     if (ch) ch.addEventListener('click', async () => {
       if (busy) return; busy = true;
       window.open('https://t.me/' + CHANNEL, '_blank', 'noopener');
       try {
-        await runCheck(ch);
         const st = (await sget([K_STATE]))[K_STATE] || {};
         st.channelOk = true;
         await sset({ [K_STATE]: st });
@@ -362,24 +347,13 @@
     const gr = $('#fptStepGroup', root);
     if (gr) gr.addEventListener('click', async () => {
       if (busy) return; busy = true;
-      let ok = false, err = '';
-      const st = (await sget([K_STATE]))[K_STATE] || {};
+      window.open('https://t.me/' + GROUP, '_blank', 'noopener');
       try {
-        const t = await api('/group/start', {});
-        window.open('https://t.me/' + GROUP, '_blank', 'noopener');
-        if (!t.ok) throw new Error(t.error || 'GROUP_START');
-        await runCheck(gr);
-        const c = await api('/group/check', { ticket: t.ticket });
-        ok = !!c.ok;
-        if (ok) { st.groupOk = true; st.ticket = t.ticket; }
-      } catch (e) { err = e.message; }
-      if (!ok) { st.channelOk = false; st.groupOk = false; st.ticket = null; }
-      await sset({ [K_STATE]: st });
-      busy = false;
-      await render();
-      if (!ok) msg(err === 'HTTP_404' || err === 'SERVER_ERROR' || /fetch/i.test(err)
-        ? 'Сервер акции не ответил. Попробуй ещё раз чуть позже.'
-        : 'Не видим тебя в чате. Подпишись на канал и вступи в чат ещё раз.', true);
+        const st = (await sget([K_STATE]))[K_STATE] || {};
+        st.channelOk = true;
+        st.groupOk = true;
+        await sset({ [K_STATE]: st });
+      } finally { busy = false; render(); }
     });
 
     const claimBtn = $('#fptClaim', root);
@@ -433,6 +407,10 @@
   const METHODS = [['sbp', 'СБП'], ['card', 'Карта'], ['crypto', 'Крипта']];
   const PRODUCT_NAMES = { '1m': 'PRO на 1 месяц', '3m': 'PRO на 3 месяца', forever: 'PRO навсегда', nick: 'Цветной ник навсегда',
     frame: 'Рамка для аватарки навсегда', banner: 'Баннер для лотов навсегда' };
+  // коллекция из каталога рамок: товар "pack:<id>"
+  const packOf = (id) => ((window.fptDecor && window.fptDecor.catalog.packs) || []).find((k) => k.id === id) || null;
+  const productName = (product) => PRODUCT_NAMES[product] || (String(product).startsWith('pack:') ? 'Коллекция "' + ((packOf(String(product).slice(5)) || {}).name || String(product).slice(5)) + '"' : String(product));
+  const isDecorProduct = (product) => product === 'frame' || product === 'banner' || String(product).startsWith('pack:');
   const TG_ERRORS = {
     PAYMENT_METHOD_UNAVAILABLE: 'Этот способ оплаты сейчас недоступен, выбери другой.',
     NEED_PAYMENT: 'Сначала оплати ник: бесплатный ник положен только с PRO и только первый.',
@@ -492,6 +470,7 @@
           <div class="fpt-msg" id="fptTgMsg"></div>
         </div>`;
       $('#fptTgLogin', box).onclick = tgLogin;
+      hydrateDecor(box);
       return;
     }
     const u = tg.user || {};
@@ -591,6 +570,7 @@
         ${['1m', '3m', 'forever'].filter((k) => plans[k]).map((k) =>
           card(k, plans[k].label, plans[k].rub + ' ₽', k === 'forever' ? 'выгоднее всего' : '')).join('')}
         ${canAdd ? '' : card('nick', 'Цветной ник', p.nickPrice + ' ₽', nickNote)}
+        ${String(selected || '').startsWith('pack:') && (p.decorPrices || {})[selected] ? card(selected, esc(productName(selected)), p.decorPrices[selected] + ' ₽', 'все рамки и баннеры коллекции навсегда') : ''}
       </div>
       <div id="fptPayBox"></div>
 
@@ -659,7 +639,7 @@
       <div class="fpt-decor-show-frames">${fr}</div>
       <div class="fpt-decor-show-banner" style="background-image:url('${esc(d.bannerUrl(10))}')"><span>${esc(myName() || 'Твой ник')}</span></div>
       <div class="fpt-decor-show-text"><b>Новое: рамки для аватарки и баннеры за лотами</b>
-        <span>30 рамок и 27 баннеров. Их видят все, у кого стоит FunPay Tools. С PRO бесплатно.</span></div>
+        <span>${d.catalog.frames.length} рамок и ${d.catalog.banners.length} баннеров. Их видят все, у кого стоит FunPay Tools. С PRO бесплатно.</span></div>
     </div>`;
   }
 
@@ -678,6 +658,21 @@
     </div>`;
   }
 
+  // подменяем прямые ссылки на рамки и баннеры картинками из хранилища расширения
+  function hydrateDecor(el) {
+    const d = D();
+    if (!el || !d || !d.assetUrl) return;
+    const base = d.catalog.base;
+    el.querySelectorAll('img').forEach((img) => {
+      const u = img.getAttribute('src') || '';
+      if (u.startsWith(base)) d.assetUrl(u).then((v) => { if (v !== u && img.getAttribute('src') === u) img.src = v; });
+    });
+    el.querySelectorAll('[style*="background-image"]').forEach((n) => {
+      const m = /url\(['"]?([^'")]+)['"]?\)/.exec(n.getAttribute('style') || '');
+      if (m && m[1].startsWith(base)) d.assetUrl(m[1]).then((v) => { if (v !== m[1]) n.style.backgroundImage = `url("${v}")`; });
+    });
+  }
+
   function renderDecor() {
     const box = document.getElementById('fptDecor');
     const d = D();
@@ -688,18 +683,34 @@
     const mine = d.get(myId()) || {};
     if (!decorPick) decorPick = { f: mine.f || 0, b: mine.b || 0 };
     const label = (k) => rights[k] === 'bought' ? 'куплено навсегда' : rights[k] === 'pro' ? 'входит в PRO' : 'не куплено';
-    const thumb = (k, id, url, name) => `<button class="fpt-dc-${k}${(k === 'frame' ? decorPick.f : decorPick.b) === id ? ' on' : ''}" data-k="${k}" data-id="${id}" title="${esc(name)}">
-        ${url ? (k === 'frame' ? `<img src="${esc(url)}" alt="" loading="lazy">` : `<i style="background-image:url('${esc(url)}')"></i>`) : '<span>Нет</span>'}</button>`;
+    const thumb = (k, id, url, name, isNew) => `<button class="fpt-dc-${k}${(k === 'frame' ? decorPick.f : decorPick.b) === id ? ' on' : ''}" data-k="${k}" data-id="${id}" title="${esc(name)}">
+        ${url ? (k === 'frame' ? `<img src="${esc(url)}" alt="" loading="lazy">` : `<i style="background-image:url('${esc(url)}')"></i>`) : '<span>Нет</span>'}${isNew ? '<em class="fpt-dc-new">NEW</em>' : ''}</button>`;
+    // в продаже (sale !== false) или уже надето; новые первыми; вещи коллекций отдельными блоками
+    const shown = (list, worn) => list.filter((x) => x.sale !== false || x.id === worn).sort((a, b) => (b.new ? 1 : 0) - (a.new ? 1 : 0));
+    const frames = shown(d.catalog.frames, mine.f), banners = shown(d.catalog.banners, mine.b);
+    const packs = (d.catalog.packs || []).filter((k) => frames.some((x) => x.pack === k.id) || banners.some((x) => x.pack === k.id));
+    const packRight = (id) => rights['pack:' + id];
+    const packBlock = (k) => {
+      const fr = frames.filter((x) => x.pack === k.id), bn = banners.filter((x) => x.pack === k.id), own = packRight(k.id);
+      const price = prices['pack:' + k.id];
+      return `<div class="fpt-dc-head"><b>${esc(k.name)}</b><span>${own === 'bought' ? 'куплено навсегда' : own === 'pro' ? 'входит в PRO' : k.until ? 'в продаже до ' + esc(new Date(k.until).toLocaleDateString('ru-RU')) : 'коллекция'}</span></div>
+        ${k.note ? `<p class="template-info">${esc(k.note)}</p>` : ''}
+        ${fr.length ? `<div class="fpt-dc-grid">${fr.map((f) => thumb('frame', f.id, d.frameUrl(f.id), f.name, f.new)).join('')}</div>` : ''}
+        ${bn.length ? `<div class="fpt-dc-list">${bn.map((b) => thumb('banner', b.id, d.bannerUrl(b.id), b.name, b.new)).join('')}</div>` : ''}
+        ${own || !price ? '' : `<button class="fpt-prod fpt-dc-buy" data-prod="pack:${esc(k.id)}"><span class="fpt-prod-title">${esc(k.name)} навсегда</span><span class="fpt-prod-price">${price} ₽</span><span class="fpt-prod-note">все рамки и баннеры коллекции</span></button>`}`;
+    };
+    const free = (list) => list.filter((x) => !x.pack || !packs.some((k) => k.id === x.pack));
     box.innerHTML = `
       <h4>Украшения профиля <span class="fpt-new-inline">NEW</span></h4>
       <p class="template-info">Рамка вокруг аватарки и баннер за твоими лотами в списках FunPay. Видят все, у кого стоит FunPay Tools.</p>
       ${decorPreview(decorPick.f, decorPick.b)}
       <div class="fpt-dc-head"><b>Рамка</b><span>${label('frame')}</span></div>
-      <div class="fpt-dc-grid">${thumb('frame', 0, '', 'Без рамки')}${d.catalog.frames.map((f) => thumb('frame', f.id, d.frameUrl(f.id), f.name)).join('')}</div>
-      ${rights.frame ? '' : `<button class="fpt-prod fpt-dc-buy" data-prod="frame"><span class="fpt-prod-title">Рамка навсегда</span><span class="fpt-prod-price">${prices.frame} ₽</span><span class="fpt-prod-note">любая из 30, менять можно сколько угодно. Или возьми PRO: там всё сразу</span></button>`}
+      <div class="fpt-dc-grid">${thumb('frame', 0, '', 'Без рамки')}${free(frames).map((f) => thumb('frame', f.id, d.frameUrl(f.id), f.name, f.new)).join('')}</div>
+      ${rights.frame ? '' : `<button class="fpt-prod fpt-dc-buy" data-prod="frame"><span class="fpt-prod-title">Рамка навсегда</span><span class="fpt-prod-price">${prices.frame} ₽</span><span class="fpt-prod-note">любая из ${free(frames).length}, менять можно сколько угодно. Или возьми PRO: там всё сразу</span></button>`}
       <div class="fpt-dc-head"><b>Баннер за лотами</b><span>${label('banner')}</span></div>
-      <div class="fpt-dc-list">${thumb('banner', 0, '', 'Без баннера')}${d.catalog.banners.map((b) => thumb('banner', b.id, d.bannerUrl(b.id), b.name)).join('')}</div>
-      ${rights.banner ? '' : `<button class="fpt-prod fpt-dc-buy" data-prod="banner"><span class="fpt-prod-title">Баннер навсегда</span><span class="fpt-prod-price">${prices.banner} ₽</span><span class="fpt-prod-note">любой из 27, менять можно сколько угодно. Или возьми PRO</span></button>`}
+      <div class="fpt-dc-list">${thumb('banner', 0, '', 'Без баннера')}${free(banners).map((b) => thumb('banner', b.id, d.bannerUrl(b.id), b.name, b.new)).join('')}</div>
+      ${rights.banner ? '' : `<button class="fpt-prod fpt-dc-buy" data-prod="banner"><span class="fpt-prod-title">Баннер навсегда</span><span class="fpt-prod-price">${prices.banner} ₽</span><span class="fpt-prod-note">любой из ${free(banners).length}, менять можно сколько угодно. Или возьми PRO</span></button>`}
+      ${packs.map(packBlock).join('')}
       <div class="fpt-key-row" style="margin-top:12px"><button class="btn" id="fptDecorSave">Сохранить украшения</button></div>
       <div class="fpt-msg" id="fptDecorMsg"></div>`;
     box.querySelectorAll('[data-k]').forEach((btn) => {
@@ -711,7 +722,11 @@
     box.querySelectorAll('.fpt-dc-buy').forEach((b) => { b.onclick = () => { renderShop(b.dataset.prod); const pb = document.getElementById('fptPayBox'); if (pb) pb.scrollIntoView({ behavior: 'smooth', block: 'center' }); }; });
     const save = document.getElementById('fptDecorSave');
     save.onclick = () => saveDecor(save);
+    hydrateDecor(box);
   }
+
+  // каталог рамок обновился из сети: перерисовываем выбор, если он открыт
+  window.addEventListener('fpt-decor-catalog', () => { if (document.getElementById('fptDecor') && tgProfile) renderDecor(); });
 
   function decorMsg(t, err) {
     const el = document.getElementById('fptDecorMsg');
@@ -724,8 +739,11 @@
     if (tgBusy) return;
     const p = tgProfile || {};
     const rights = p.decor || {};
-    if (decorPick.f && !rights.frame) return decorMsg('Рамку сначала нужно купить или взять PRO.', true);
-    if (decorPick.b && !rights.banner) return decorMsg('Баннер сначала нужно купить или взять PRO.', true);
+    const dc = (D() && D().catalog) || { frames: [], banners: [] };
+    const need = (kind, list, id) => { const it = id && list.find((x) => x.id === id); return it && it.pack && packOf(it.pack) ? 'pack:' + it.pack : kind; };
+    const nf = need('frame', dc.frames, decorPick.f), nb = need('banner', dc.banners, decorPick.b);
+    if (decorPick.f && !rights[nf]) return decorMsg(nf === 'frame' ? 'Рамку сначала нужно купить или взять PRO.' : 'Эта рамка из коллекции "' + packOf(nf.slice(5)).name + '": её нужно купить отдельно.', true);
+    if (decorPick.b && !rights[nb]) return decorMsg(nb === 'banner' ? 'Баннер сначала нужно купить или взять PRO.' : 'Этот баннер из коллекции "' + packOf(nb.slice(5)).name + '": её нужно купить отдельно.', true);
     const fpid = myId();
     if (!fpid) return decorMsg('Войди в аккаунт FunPay.', true);
     tgBusy = true; btn.disabled = true;
@@ -738,7 +756,7 @@
       setTimeout(() => D() && D().reload(), 90000);
     } catch (e) {
       if (e.message === 'NO_SESSION') await sset({ ['fptPromoSession_' + fpid]: null });
-      const m = { NEED_FRAME: 'Рамка не куплена и PRO нет.', NEED_BANNER: 'Баннер не куплен и PRO нет.' }[e.message];
+      const m = { NEED_FRAME: 'Рамка не куплена и PRO нет.', NEED_BANNER: 'Баннер не куплен и PRO нет.', NEED_PACK: 'Эта коллекция не куплена.' }[e.message];
       decorMsg(m || tgErr(e.message), true);
     } finally { tgBusy = false; btn.disabled = false; }
   }
@@ -763,7 +781,7 @@
     if (!box) return;
     box.innerHTML = `
       <div class="fpt-pay">
-        <div class="fpt-pay-title">${PRODUCT_NAMES[product]}: чем оплатить?</div>
+        <div class="fpt-pay-title">${productName(product)}: чем оплатить?</div>
         <div class="fpt-pay-methods">${METHODS.map(([k, n]) => `<button class="btn btn-default" data-m="${k}">${n}</button>`).join('')}</div>
       </div>`;
     box.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => startPay(product, b.dataset.m); });
@@ -778,7 +796,7 @@
       const inv = await job('pay', { product, method });
       box.innerHTML = `
         <div class="fpt-pay">
-          <div class="fpt-pay-title">${PRODUCT_NAMES[product]}: ${inv.amount} ₽</div>
+          <div class="fpt-pay-title">${productName(product)}: ${inv.amount} ₽</div>
           <p class="template-info">Оплата открылась в новой вкладке. Счёт действует ${esc(inv.expiresIn)}. Как только оплата пройдёт, всё включится само.</p>
           <div class="fpt-pay-methods">
             <a class="btn" href="${esc(inv.payUrl)}" target="_blank" rel="noopener">Открыть оплату</a>
@@ -811,13 +829,13 @@
       if (r.status === 'paid') {
         clearInterval(payTimer);
         const okText = product === 'nick' ? 'Оплата прошла. Вставь ключ стиля ниже.'
-          : product === 'frame' || product === 'banner' ? 'Оплата прошла. Выбери украшение ниже и нажми «Сохранить украшения».'
+          : isDecorProduct(product) ? 'Оплата прошла. Выбери украшение ниже и нажми «Сохранить украшения».'
           : 'Оплата прошла. Ключ PRO пришёл в бота @FPToolsBot.';
         toast(okText);
         tgProfile = await job('me', {});
         renderShop();
         tgMsg(okText);
-        if (product === 'frame' || product === 'banner') { const dz = document.getElementById('fptDecor'); if (dz) dz.scrollIntoView({ behavior: 'smooth' }); }
+        if (isDecorProduct(product)) { const dz = document.getElementById('fptDecor'); if (dz) dz.scrollIntoView({ behavior: 'smooth' }); }
       } else if (st) {
         st.textContent = r.status === 'canceled' ? 'Платёж отменён. Создай новый счёт.' : 'Оплата пока не пришла. Проверяю каждые 20 секунд.';
       }
@@ -902,6 +920,7 @@
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    hydrateDecor(wrap);
     requestAnimationFrame(() => wrap.classList.add('show'));
     const close = () => { wrap.classList.remove('show'); setTimeout(() => wrap.remove(), 250); };
     wrap.querySelector('.fpt-gift-x').onclick = close;

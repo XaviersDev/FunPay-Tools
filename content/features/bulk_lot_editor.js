@@ -102,6 +102,25 @@ async function openBulkEditor() {
                 </div>
 
                 <div style="border:1px solid #1e2030;border-radius:8px;padding:12px;margin-bottom:16px;">
+                    <label style="font-size:12px;color:var(--fpt-text-muted, #8a90a6);display:flex;align-items:center;gap:6px;font-weight:700;cursor:pointer;"><input type="checkbox" id="fp-bulk-tr-on" style="accent-color:#1b75bb;"> Автоперевод на английский</label>
+                    <div id="fp-bulk-tr-opts" style="display:none;margin-top:8px;">
+                        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;color:var(--fpt-text-muted, #6b7280);">
+                            <span style="color:var(--fpt-text-muted, #8a90a6);">Переводить:</span>
+                            <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="fp-bulk-tr-name" checked style="accent-color:#1b75bb;"> название</label>
+                            <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="fp-bulk-tr-desc" checked style="accent-color:#1b75bb;"> описание</label>
+                            <label style="display:flex;gap:5px;align-items:center;cursor:pointer;"><input type="checkbox" id="fp-bulk-tr-msg" style="accent-color:#1b75bb;"> сообщение покупателю</label>
+                        </div>
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;color:var(--fpt-text-muted, #6b7280);margin-top:8px;">
+                            <select id="fp-bulk-tr-mode" style="background:var(--fpt-surface, #f5f7fa);border:1px solid var(--fpt-border, rgba(0,0,0,0.12));border-radius:6px;padding:6px 8px;color:var(--fpt-text, #16181d);font-size:12px;">
+                                <option value="empty">Только пустые</option>
+                                <option value="all">Перезаписать все</option>
+                            </select>
+                        </div>
+                        
+                    </div>
+                </div>
+
+                <div style="border:1px solid #1e2030;border-radius:8px;padding:12px;margin-bottom:16px;">
                     <label style="font-size:12px;color:var(--fpt-text-muted, #8a90a6);display:block;margin-bottom:8px;font-weight:700;">Изменение цены</label>
                     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
                         <select id="fp-bulk-price-mode" style="background:var(--fpt-surface, #f5f7fa);border:1px solid var(--fpt-border, rgba(0,0,0,0.12));border-radius:6px;padding:8px;color:var(--fpt-text, #16181d);font-size:13px;">
@@ -194,25 +213,32 @@ async function openBulkEditor() {
         });
     });
 
+    $('fp-bulk-tr-on').addEventListener('change', (e) => { $('fp-bulk-tr-opts').style.display = e.target.checked ? '' : 'none'; });
+
     // Price mode enables/disables the value field and shows the unit
     const priceMode = $('fp-bulk-price-mode');
     const priceVal  = $('fp-bulk-price-value');
     const priceUnit = $('fp-bulk-price-unit');
     const priceFlatStep = $('fp-bulk-price-flat-step');
+    // валюта аккаунта: значок баланса в шапке FunPay (аккаунты бывают в $ и €, не только в ₽)
+    const acctUnit = () => {
+        const t = (document.querySelector('.badge-balance')?.textContent || '');
+        return t.includes('$') ? '$' : t.includes('€') ? '€' : '₽';
+    };
     priceMode.addEventListener('change', () => {
         const m = priceMode.value;
         if (m === 'round_flat') {
             priceVal.disabled = true;
             priceVal.value = '';
             priceFlatStep.style.display = '';
-            priceUnit.textContent = '₽';
+            priceUnit.textContent = acctUnit();
             return;
         }
         priceFlatStep.style.display = 'none';
         priceVal.disabled = (m === 'none');
         if (m === 'none') { priceVal.value = ''; priceUnit.textContent = ''; }
         else if (m === 'pct_up' || m === 'pct_down') priceUnit.textContent = '%';
-        else priceUnit.textContent = '₽';
+        else priceUnit.textContent = acctUnit();
     });
 
     // Select all toggle (only toggles currently visible rows)
@@ -289,7 +315,15 @@ async function openBulkEditor() {
             showNotification('Укажите корректное значение цены', true);
             return;
         }
-        if (!newName && !newDesc && !newMsg && !priceWanted && !frActive) {
+        const trFields = { summary: $('fp-bulk-tr-name').checked, desc: $('fp-bulk-tr-desc').checked, payment_msg: $('fp-bulk-tr-msg').checked };
+        const trActive = $('fp-bulk-tr-on').checked && (trFields.summary || trFields.desc || trFields.payment_msg);
+        const trAll = $('fp-bulk-tr-mode').value === 'all';
+        if ($('fp-bulk-tr-on').checked && !trActive) {
+            showNotification('Не выбраны поля для перевода', true);
+            return;
+        }
+
+        if (!newName && !newDesc && !newMsg && !priceWanted && !frActive && !trActive) {
             showNotification('Укажите хотя бы одно изменение', true);
             return;
         }
@@ -362,6 +396,38 @@ async function openBulkEditor() {
                 if (newDesc) setField(formData, 'desc', applyTemplate(newDesc, getField(formData, 'desc'), currentTitle));
                 if (newMsg)  setField(formData, 'payment_msg', applyTemplate(newMsg, getField(formData, 'payment_msg'), currentTitle));
 
+                // Step 3: автоперевод русской версии (уже изменённой) в английскую
+                let trInfo = '';
+                if (trActive) {
+                    const todo = Object.keys(trFields).filter((base) => {
+                        if (!trFields[base]) return false;
+                        if (!(`fields[${base}][ru]` in formData) && !(`fields[${base}][en]` in formData)) return false;
+                        const ru = String(formData[`fields[${base}][ru]`] ?? '').trim();
+                        const en = String(formData[`fields[${base}][en]`] ?? '').trim();
+                        return ru && (trAll || !en);
+                    });
+                    if (todo.length) {
+                        const tr = await new Promise((resolve) => {
+                            chrome.runtime.sendMessage({ action: 'translateLotText', data: {
+                                title: todo.includes('summary') ? formData['fields[summary][ru]'] : '',
+                                description: todo.includes('desc') ? formData['fields[desc][ru]'] : '',
+                                buyerMessage: todo.includes('payment_msg') ? formData['fields[payment_msg][ru]'] : '',
+                            } }, (res) => resolve(chrome.runtime.lastError ? { success: false, error: chrome.runtime.lastError.message } : res));
+                        });
+                        if (!tr || !tr.success) throw new Error('перевод: ' + ((tr && tr.error) || 'нет ответа'));
+                        const map = { summary: tr.data.title, desc: tr.data.description, payment_msg: tr.data.buyerMessage };
+                        for (const base of todo) {
+                            let v = String(map[base] || '').trim();
+                            if (!v) continue;
+                            formData[`fields[${base}][en]`] = v;
+                        }
+                        const names = { summary: 'название', desc: 'описание', payment_msg: 'сообщение' };
+                        trInfo = `, переведено: ${todo.map((b) => names[b]).join(', ')}`;
+                    } else {
+                        trInfo = ', перевод не нужен';
+                    }
+                }
+
                 if (priceWanted) {
                     const cur = parseFloat(editData.price);
                     if (isNaN(cur) && (pMode === 'add' || pMode === 'sub' || pMode === 'pct_up' || pMode === 'pct_down' || pMode === 'round_flat')) {
@@ -393,7 +459,8 @@ async function openBulkEditor() {
                     if (window.FPTCommission && nodeId) {
                         try {
                             const bp = await window.FPTCommission.buyerPrice(nodeId, np);
-                            if (bp != null) lastBuyerInfo = ` (продавец ${np} ₽ → покупатель ≈ ${bp.toFixed(2).replace('.', ',')} ₽)`;
+                            const cu = window.FPTCommission.unit ? await window.FPTCommission.unit(nodeId) : '₽';
+                            if (bp != null) lastBuyerInfo = ` (продавец ${np} ${cu}, покупатель ≈ ${bp.toFixed(2).replace('.', ',')} ${cu})`;
                         } catch (_) {}
                     }
                 }
@@ -408,7 +475,7 @@ async function openBulkEditor() {
 
                 if (saveRes && saveRes.success) {
                     ok++;
-                    log(`✓ ${lotLabel}${lastBuyerInfo || ''}`);
+                    log(`✓ ${lotLabel}${lastBuyerInfo || ''}${trInfo}`);
                 } else {
                     fail++;
                     log(`✗ ${lotLabel}: ${saveRes?.error || 'ошибка сохранения'}`, true);

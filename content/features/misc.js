@@ -364,14 +364,15 @@ function initializeToolsPopup() {
                 pingHere: document.getElementById('discordPingHere').checked
             };
             
+            // автоподнятие запускаем и останавливаем только когда его включили или выключили,
+            // а не при каждом автосохранении настроек
+            const { autoBumpEnabled: wasBump } = await chrome.storage.local.get('autoBumpEnabled');
             await chrome.storage.local.set(settingsToSave);
 
             applyNotificationSound();
 
-            if (settingsToSave.autoBumpEnabled) {
-                chrome.runtime.sendMessage({ action: 'startAutoBump' });
-            } else {
-                chrome.runtime.sendMessage({ action: 'stopAutoBump' });
+            if ('autoBumpEnabled' in settingsToSave && !!settingsToSave.autoBumpEnabled !== !!wasBump) {
+                chrome.runtime.sendMessage({ action: settingsToSave.autoBumpEnabled ? 'startAutoBump' : 'stopAutoBump' });
             }
             
             // Перезапускаем мониторинг отзывов, если настройка изменилась
@@ -543,7 +544,8 @@ function logToAutoBumpConsole(message) {
 
 async function initializeQuickGamesMenu() {
     const navMenu = document.querySelector('#navbar > .nav.navbar-nav');
-    if (!navMenu || document.querySelector('.menu-item-fp-games')) {
+    const early = document.querySelector('.menu-item-fp-games[data-fpt-early]');
+    if (!navMenu || (document.querySelector('.menu-item-fp-games') && !early)) {
         return;
     }
 
@@ -572,7 +574,9 @@ async function initializeQuickGamesMenu() {
     `);
     document.head.appendChild(style);
 
-    navMenu.appendChild(gameDropdownItem);
+    // заготовку из navbar_early.js меняем на настоящее меню на том же месте
+    if (early) early.replaceWith(gameDropdownItem);
+    else navMenu.appendChild(gameDropdownItem);
 
     const listContainer = gameDropdownItem.querySelector('#quickGamesListContainer');
     const inputField = gameDropdownItem.querySelector('#quickGameUrlInput');
@@ -681,133 +685,7 @@ async function initializeQuickGamesMenu() {
     renderList(initialGames);
 } 
 
+// "Прочитать все" и фильтр "Помеченные" живут в панели над списком чатов (chat_list_tools.js)
 function initializeMarkAllAsRead() {
-    const observer = new MutationObserver(async (mutationsList, obs) => {
-        const header = document.querySelector('.chat-full-header');
-        if (!header || document.getElementById('fp-tools-read-all-btn')) {
-            return;
-        }
-
-        const readAllBtn = createElement('button', {
-            id: 'fp-tools-read-all-btn',
-            class: 'fp-tooltip-host',
-            'data-fp-tooltip': 'Прочитать все'
-        });
-        readAllBtn.innerHTML = '<span class="material-icons">done_all</span>';
-        
-        const filterMarkedBtn = createElement('label', {
-            id: 'fp-tools-filter-marked-btn',
-            class: 'fp-tooltip-host fp-tools-chat-toggle',
-            'data-fp-tooltip': 'Только помеченные'
-        });
-        filterMarkedBtn.innerHTML = `
-            <input type="checkbox" id="filter-marked-checkbox">
-            <span class="fp-tools-chat-toggle-slider">
-                 <span class="material-icons">label</span>
-            </span>
-        `;
-        
-        header.appendChild(readAllBtn);
-        header.appendChild(filterMarkedBtn);
-
-        readAllBtn.addEventListener('click', async () => {
-            const unreadItems = Array.from(document.querySelectorAll('.contact-item.unread'));
-            if (unreadItems.length === 0) {
-                showNotification('Нет непрочитанных сообщений.', false);
-                return;
-            }
-
-            // --- Start: Immediate visual update ---
-            readAllBtn.classList.add('loading');
-            readAllBtn.disabled = true;
-
-            const nodeIdsToRead = [];
-            unreadItems.forEach(item => {
-                const nodeId = item.dataset.id;
-                if (nodeId) {
-                    nodeIdsToRead.push(nodeId);
-                }
-                item.classList.remove('unread'); // Visually mark as read immediately
-            });
-
-            const counter = document.querySelector('.chat-full-header .badge');
-            if (counter) {
-                counter.textContent = '0';
-                counter.style.display = 'none';
-            }
-            
-            showNotification(`Начинаю отмечать ${unreadItems.length} диалогов как прочитанные...`, false);
-            // --- End: Immediate visual update ---
-
-            let processedCount = 0;
-            const intervalId = setInterval(async () => {
-                // If the list of IDs is empty, we're done.
-                if (nodeIdsToRead.length === 0) {
-                    clearInterval(intervalId);
-                    readAllBtn.classList.remove('loading');
-                    readAllBtn.disabled = false;
-                    showNotification(`Завершено: ${processedCount} диалогов отмечены прочитанными.`, false);
-                    return;
-                }
-
-                const nodeId = nodeIdsToRead.shift();
-                const chatUrl = `https://funpay.com/chat/?node=${nodeId}`;
-
-                try {
-                    // Just making the GET request is enough to mark it as read on the server
-                    await fetch(chatUrl);
-                    processedCount++;
-                } catch (error) {
-                    console.error(`FP Tools: Ошибка при "посещении" чата ${nodeId} для прочтения`, error);
-                    // We don't re-add the nodeId to the list to avoid getting stuck on a failing one.
-                }
-
-            }, 800); // 0.8 second interval
-        });
-        
-        const filterCheckbox = document.getElementById('filter-marked-checkbox');
-
-        const applyMarkedFilter = () => {
-            const isFilterActive = filterCheckbox.checked;
-            const contactItems = document.querySelectorAll('.contact-list .contact-item');
-            
-            contactItems.forEach(item => {
-                const hasMark = item.querySelector('.fp-tools-user-status[data-fp-tooltip]');
-                if (isFilterActive) {
-                    item.style.display = hasMark ? '' : 'none';
-                } else {
-                    item.style.display = '';
-                }
-            });
-        };
-
-        filterCheckbox.addEventListener('change', async () => {
-            if (!fptExtAlive()) return;
-            await fptSafe(() => chrome.storage.local.set({ fpToolsIsMarkedFilterActive: filterCheckbox.checked }));
-            applyMarkedFilter();
-        });
-
-        if (fptExtAlive()) {
-            fptSafe(() => chrome.storage.local.get('fpToolsIsMarkedFilterActive'), {}).then(data => {
-                if (data && data.fpToolsIsMarkedFilterActive) {
-                    filterCheckbox.checked = true;
-                    applyMarkedFilter();
-                }
-            });
-        }
-        
-        const contactList = document.querySelector('.contact-list');
-        if (contactList) {
-            const filterObserver = new MutationObserver(() => {
-                setTimeout(applyMarkedFilter, 100); 
-            });
-            filterObserver.observe(contactList, { childList: true, subtree: true });
-        }
-
-        // 3.0: stop the outer observer once our controls exist - it observed the whole body
-        // subtree forever, which was a constant performance drain on the chat page.
-        obs.disconnect();
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
+    if (typeof window.fptChatListToolsInit === 'function') window.fptChatListToolsInit();
 }

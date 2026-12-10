@@ -74,20 +74,44 @@ const FPT_FEATURE_REGISTRY = [
 
     // ───────────── Чат: шапка диалога ─────────────
     {
+        id: 'chat_list_bar',
+        label: 'Панель над списком чатов',
+        desc: 'Фильтры Все, Арбитраж, Помеченные и кнопка «Прочитать все».',
+        group: 'Чат: список чатов',
+        selector: '#fpt-cl-bar',
+        preview: { kind: 'html', html: '<div style="display:flex;gap:4px;align-items:center"><span style="padding:0 8px;height:20px;line-height:18px;border-radius:4px;background:#1b75bb;color:#fff;font-size:12px">Все</span><span style="padding:0 8px;height:20px;line-height:18px;border-radius:4px;border:1px solid #dcdcdc;font-size:12px">Арбитраж 1</span></div>' }
+    },
+    {
         id: 'chat_read_all_btn',
         label: 'Кнопка «Прочитать все»',
-        desc: 'Круглая кнопка-иконка (галочки) в шапке открытого диалога - помечает все непрочитанные чаты как прочитанные.',
-        group: 'Чат: шапка диалога',
+        desc: 'Отмечает все непрочитанные чаты прочитанными.',
+        group: 'Чат: список чатов',
         selector: '#fp-tools-read-all-btn',
         preview: { kind: 'html', html: '<div class="fpt-pv-readall" title="Прочитать все"><span class="material-icons">done_all</span></div>' }
     },
     {
         id: 'chat_filter_marked_btn',
-        label: 'Переключатель «Только помеченные»',
-        desc: 'Тумблер-ползунок в шапке открытого диалога (иконка-ярлык) - оставляет в списке только помеченные чаты. Зелёный во включённом состоянии.',
-        group: 'Чат: шапка диалога',
+        label: 'Фильтр «Помеченные»',
+        desc: 'Оставляет в списке только помеченные чаты.',
+        group: 'Чат: список чатов',
         selector: '#fp-tools-filter-marked-btn',
-        preview: { kind: 'html', html: '<div class="fpt-pv-toggle"><span class="fpt-pv-toggle-track"><span class="material-icons">label</span></span></div>' }
+        preview: { kind: 'html', html: '<span style="padding:0 8px;height:20px;line-height:18px;border-radius:4px;border:1px solid #dcdcdc;font-size:12px">Помеченные</span>' }
+    },
+    {
+        id: 'chat_dispute_tags',
+        label: 'Метки «Арбитраж»',
+        desc: 'Метка у чатов, где идёт спор по заказу.',
+        group: 'Чат: список чатов',
+        selector: '.fpt-cl-tag, .fpt-cl-head',
+        preview: { kind: 'html', html: '<span style="padding:0 5px;height:15px;line-height:15px;border-radius:3px;background:#1b75bb;color:#fff;font-size:10.5px;font-weight:600">Арбитраж</span>' }
+    },
+    {
+        id: 'chat_list_resize',
+        label: 'Граница списка чатов',
+        desc: 'Перетаскиваемая граница между списком чатов и перепиской.',
+        group: 'Чат: список чатов',
+        selector: '#fpt-cl-resize',
+        preview: { kind: 'html', html: '<div style="width:2px;height:28px;background:#1b75bb;margin:0 auto"></div>' }
     },
 
     // ───────────── Чат: выпадающее меню «⋮» ─────────────

@@ -119,10 +119,10 @@ function initializeLotManagement() {
 
         const controlsContainer = $(`
             <div id="fp-tools-selection-controls">
-                <label>
-                    <input type="checkbox" id="fp-tools-select-all-lots"> Выбрать все
+                <label class="fpt-sel-all">
+                    <input type="checkbox" id="fp-tools-select-all-lots"><span class="fpt-cbox"><span class="lot-mark"></span></span>Выбрать все
                 </label>
-                <button type="button" class="btn btn-default btn-xs" id="fp-tools-cancel-selection">Отмена</button>
+                <button type="button" class="fpt-sel-cancel" id="fp-tools-cancel-selection">Отмена</button>
             </div>
         `);
 
@@ -179,6 +179,7 @@ function initializeLotManagement() {
             }
             toggleSelectionMode(false);
             $('.actions').hide();
+            document.body.classList.remove('fpt-actions-open');
         });
 
         controlsContainer.find('#fp-tools-select-all-lots').on('change', function() {
@@ -305,8 +306,16 @@ function positionChipWarning() {
     });
 }
 
+// ID лота по строке таблицы: из ссылки (offer=/id=) или data-offer. null, если строка не лот.
+function fptOfferIdOf($row) {
+    const $r = $row.closest('.tc-item');
+    const href = $r.attr('href') || $r.find('a[href*="offer"]').attr('href') || '';
+    const m = href.match(/(?:offer=|id=)(\d+)/);
+    return m ? m[1] : ($r.attr('data-offer') || null);
+}
+
 async function updatePinButtonsState() {
-    const $checked = $('.lot-box input:checked');
+    const $checked = $('.tc-item .lot-box input:checked');
     const $pinBtn = $('.action-lot.pin-lot');
     const $unpinBtn = $('.action-lot.unpin-lot');
 
@@ -323,9 +332,7 @@ async function updatePinButtonsState() {
     let areNotPinnedCount = 0;
 
     $checked.each(function() {
-        const $lotLink = $(this).closest('a.tc-item');
-        const offerIdMatch = $lotLink.attr('href').match(/(?:offer=|id=)(\d+)/);
-        const offerId = offerIdMatch ? offerIdMatch[1] : null;
+        const offerId = fptOfferIdOf($(this));
 
         if (offerId) {
             if (pinnedIds.has(offerId)) {
@@ -387,20 +394,29 @@ async function fptCloneOneForeign(offerId) {
 function setupActionProcessing() {
     if ($('.actions').length === 0) {
         $(`
-            <div class="actions">
-                <span class="log">Выберите действие</span>
-                <div>
-                    <button class="action-lot clone-lots" style="background:#7c5cff;display:none;">Копировать</button>
-                    <button class="action-lot price-editor">Редактор цен</button>
-                    <button class="action-lot pin-lot" style="background: #27ae60;">Закрепить</button>
-                    <button class="action-lot unpin-lot" style="background: #c0392b;">Открепить</button>
-                    <button class="action-lot dublicate">Дублировать</button>
-                    <button class="action-lot activate-lot" style="background: #4CAF50; display:none;">Включить</button>
-                    <button class="action-lot deactivate-lot">Отключить</button>
-                    <button class="action-lot delete-lot">Удалить</button>
+            <div class="actions fpt-lot-actions" role="toolbar" aria-label="Действия с выбранными лотами">
+                <div class="fpt-act-info">
+                    <b class="fpt-act-count">Выбрано: 0</b>
+                    <span class="log">Выберите действие</span>
                 </div>
+                <div class="fpt-act-btns">
+                    <button type="button" class="action-lot clone-lots" style="display:none;">Копировать</button>
+                    <button type="button" class="action-lot price-editor">Редактор цен</button>
+                    <button type="button" class="action-lot pin-lot">Закрепить</button>
+                    <button type="button" class="action-lot unpin-lot">Открепить</button>
+                    <button type="button" class="action-lot dublicate">Дублировать</button>
+                    <button type="button" class="action-lot activate-lot" style="display:none;">Включить</button>
+                    <button type="button" class="action-lot deactivate-lot">Отключить</button>
+                    <button type="button" class="action-lot delete-lot">Удалить</button>
+                </div>
+                <button type="button" class="fpt-act-clear" title="Снять выделение" aria-label="Снять выделение">&times;</button>
             </div>
         `).appendTo('body').hide();
+
+        // крестик на панели: снять выделение со всех лотов
+        $(document).on('click', '.fpt-lot-actions .fpt-act-clear', function () {
+            $('.tc-item .lot-box input:checked').prop('checked', false).trigger('change');
+        });
 
         // Держим предупреждение о валютных лотах приклеенным к панели при прокрутке/ресайзе.
         if (!window.__fptChipWarnReposition) {
@@ -449,6 +465,10 @@ function setupActionProcessing() {
         const selectAllCheckbox = $('#fp-tools-select-all-lots');
 
         $('.actions').css('display', checkedLots > 0 ? 'flex' : 'none');
+        document.body.classList.toggle('fpt-actions-open', checkedLots > 0);
+        const n10 = checkedLots % 10, n100 = checkedLots % 100;
+        const word = n10 === 1 && n100 !== 11 ? 'лот' : (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14) ? 'лота' : 'лотов');
+        $('.fpt-lot-actions .fpt-act-count').text('Выбрано ' + checkedLots + ' ' + word);
         updateActivateDeactivateCounts();
         updateChipDeleteWarning();
         
@@ -514,7 +534,7 @@ function setupActionProcessing() {
     }
 
     function updateLog(message, isError = false) {
-        $logElement.text(message).css('color', isError ? '#ff6b6b' : '#ccc');
+        $logElement.text(message).toggleClass('fpt-act-error', !!isError).css('color', '');
     }
 
     function toggleActions(disabled) {
@@ -563,7 +583,7 @@ function setupActionProcessing() {
                 if (!pinnedOfferIds.has(offerId)) {
                     const $offerBlock = $lotLink.closest('.offer');
                     const gameName = $offerBlock.find('.offer-list-title h3 a').text().trim();
-                    const nodeIdMatch = $offerBlock.find('.offer-list-title a').attr('href').match(/\/(?:lots|chips)\/(\d+)/);
+                    const nodeIdMatch = ($offerBlock.find('.offer-list-title a').attr('href') || '').match(/\/(?:lots|chips)\/(\d+)/);
                     const nodeId = nodeIdMatch ? nodeIdMatch[1] : null;
     
                     const descElement = $lotLink.find('.tc-desc');
@@ -656,7 +676,7 @@ function setupActionProcessing() {
                 const $offerBlock = $lotLink.closest('.offer');
                 const categoryLink = $offerBlock.find('.offer-list-title a');
                 if (categoryLink.length > 0) {
-                    const nodeIdMatch = categoryLink.attr('href').match(/\/(?:lots|chips)\/(\d+)/);
+                    const nodeIdMatch = (categoryLink.attr('href') || '').match(/\/(?:lots|chips)\/(\d+)/);
                     nodeId = nodeIdMatch ? nodeIdMatch[1] : null;
                 } else if ($offerBlock.attr('id') === 'fp-tools-pinned-lots-container') {
                     const { fpToolsPinnedLots = [] } = await chrome.storage.local.get('fpToolsPinnedLots');
@@ -803,7 +823,7 @@ function setupActionProcessing() {
                 const $offerBlock = $lotLink.closest('.offer');
                 const categoryLink = $offerBlock.find('.offer-list-title a');
                  if (categoryLink.length > 0) {
-                    const nodeIdMatch = categoryLink.attr('href').match(/\/(?:lots|chips)\/(\d+)/);
+                    const nodeIdMatch = (categoryLink.attr('href') || '').match(/\/(?:lots|chips)\/(\d+)/);
                     nodeId = nodeIdMatch ? nodeIdMatch[1] : null;
                 } else if ($offerBlock.attr('id') === 'fp-tools-pinned-lots-container') {
                     const { fpToolsPinnedLots = [] } = await chrome.storage.local.get('fpToolsPinnedLots');
@@ -899,6 +919,7 @@ function setupActionProcessing() {
     $(document).on('click', '.actions .price-editor', function() {
         $('#fp-price-editor-overlay').css('display', 'flex').hide().fadeIn(200);
         if (typeof window.refreshPriceEditorPreviews === 'function') window.refreshPriceEditorPreviews();
+        setTimeout(() => $('#fp-price-change-input').trigger('focus'), 220);
     });
     
     $('#fp-price-editor-apply').on('click', function() {
@@ -1011,32 +1032,32 @@ function createPriceEditorPopup() {
                 </div>
                 <p class="fp-pe-sub">Применится ко всем выбранным лотам.</p>
 
-                <label class="fp-pe-label">Что сделать с ценой</label>
-                <div class="fp-pe-modes">
-                    <button class="fp-pe-mode active" data-mode="set">Установить =</button>
-                    <button class="fp-pe-mode" data-mode="add">Прибавить +</button>
-                    <button class="fp-pe-mode" data-mode="sub">Вычесть −</button>
-                    <button class="fp-pe-mode" data-mode="pct_up">Поднять %</button>
-                    <button class="fp-pe-mode" data-mode="pct_down">Снизить %</button>
+                <div class="fp-pe-label">Что сделать с ценой</div>
+                <div class="fp-pe-modes" role="radiogroup">
+                    <button type="button" class="fp-pe-mode active" data-mode="set">Установить</button>
+                    <button type="button" class="fp-pe-mode" data-mode="add">Прибавить</button>
+                    <button type="button" class="fp-pe-mode" data-mode="sub">Вычесть</button>
+                    <button type="button" class="fp-pe-mode" data-mode="pct_up">Поднять %</button>
+                    <button type="button" class="fp-pe-mode" data-mode="pct_down">Снизить %</button>
                 </div>
 
                 <div class="fp-pe-row">
-                    <input type="number" step="0.01" id="fp-price-change-input" placeholder="0">
+                    <input type="number" step="0.01" id="fp-price-change-input" placeholder="0" autocomplete="off">
                     <span class="fp-pe-unit" id="fp-pe-unit">₽</span>
                 </div>
 
                 <div class="fp-pe-opts">
-                    <label class="fp-pe-check"><input type="checkbox" id="fp-pe-round"> Округлять до целого</label>
-                    <label class="fp-pe-minmax">не ниже <input type="number" step="0.01" id="fp-pe-min" placeholder="-"></label>
-                    <label class="fp-pe-minmax">не выше <input type="number" step="0.01" id="fp-pe-max" placeholder="-"></label>
+                    <label class="fp-pe-minmax"><span>Не ниже, ₽</span><input type="number" step="0.01" id="fp-pe-min" placeholder="без ограничения"></label>
+                    <label class="fp-pe-minmax"><span>Не выше, ₽</span><input type="number" step="0.01" id="fp-pe-max" placeholder="без ограничения"></label>
+                    <label class="fp-pe-check"><input type="checkbox" id="fp-pe-round"><span class="fpt-cbox"><span class="lot-mark"></span></span>Округлять до целого рубля</label>
                 </div>
 
-                <div class="fp-pe-preview-head">Предпросмотр (<span id="fp-pe-sel-count">0</span> выбрано):</div>
+                <div class="fp-pe-preview-head">Предпросмотр <span class="fp-pe-preview-count">выбрано <span id="fp-pe-sel-count">0</span></span></div>
                 <div class="fp-pe-preview-list" id="fp-pe-preview-list"></div>
 
                 <div class="price-editor-actions">
-                    <button id="fp-price-editor-cancel">Отмена</button>
-                    <button id="fp-price-editor-apply">Применить</button>
+                    <button type="button" id="fp-price-editor-cancel">Отмена</button>
+                    <button type="button" id="fp-price-editor-apply">Применить</button>
                 </div>
             </div>
         </div>
@@ -1061,7 +1082,7 @@ function createPriceEditorPopup() {
         }
 
         selected.forEach((checkbox) => {
-            const $lotLink = $(checkbox).closest('a.tc-item');
+            const $lotLink = $(checkbox).closest('.tc-item');
             const name = ($lotLink.find('.tc-desc-text').text().trim()) || 'Лот';
             const priceText = $lotLink.find('.tc-price').first().text().replace(/\s+/g, ' ').trim();
             const m = priceText.match(/([\d.,]+)/);
@@ -1102,6 +1123,10 @@ function createPriceEditorPopup() {
     });
     $('#fp-price-editor-cancel, #fp-price-editor-close').on('click', function() {
         $('#fp-price-editor-overlay').fadeOut(200);
+    });
+    $(document).on('keydown', function (e) {
+        if (e.key === 'Escape' && $('#fp-price-editor-overlay').is(':visible')) $('#fp-price-editor-overlay').fadeOut(200);
+        if (e.key === 'Enter' && $(e.target).closest('#fp-price-editor-popup input[type=number]').length) $('#fp-price-editor-apply').trigger('click');
     });
     recalcPreview();
 }

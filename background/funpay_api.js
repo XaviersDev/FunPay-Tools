@@ -168,3 +168,66 @@ export function orderStatusForStats(order) {
         default: return 'paid';
     }
 }
+
+// GET https://funpay.com/api/account/get — аккаунт текущей сессии golden_key:
+// user_id, username, avatar {small_url, large_url}, currency, balances, rating, review_count,
+// banned/ban, session.csrf_token. Работает и для заблокированного аккаунта (banned: true).
+const ACCOUNT_URL = 'https://funpay.com/api/account/get';
+let _accountCache = null; // { t, data }
+
+export async function getAccount({ fresh = false, url = ACCOUNT_URL, init = {} } = {}) {
+    if (!fresh && url === ACCOUNT_URL && _accountCache && Date.now() - _accountCache.t < CACHE_TTL_MS) return _accountCache.data;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    let res;
+    try {
+        res = await fetch(url, { method: 'GET', credentials: 'include', cache: 'no-store', signal: ctrl.signal, ...init,
+            headers: { 'Accept': 'application/json', ...(init.headers || {}) } });
+    } catch (e) {
+        throw new FunPayApiError(e && e.name === 'AbortError' ? 'FunPay API: таймаут' : `FunPay API: сеть (${e && e.message})`);
+    } finally {
+        clearTimeout(timer);
+    }
+    if (res.redirected && /\/account\/blocked/.test(res.url || '')) {
+        const err = new FunPayApiError('FunPay API: аккаунт заблокирован', { status: 403, auth: true }); err.banned = true; throw err;
+    }
+    let body = null;
+    try { body = JSON.parse(await res.text()); } catch (_) {}
+    if (res.status === 401 || res.status === 403) throw new FunPayApiError((body && body.msg) || 'FunPay API: нужна авторизация', { status: res.status, auth: true });
+    if (!res.ok || !body || body.status !== 'SUCCESS' || !body.data) throw new FunPayApiError(`FunPay API: HTTP ${res.status}`, { status: res.status });
+    if (url === ACCOUNT_URL) _accountCache = { t: Date.now(), data: body.data };
+    return body.data;
+}
+
+/** Каталог игр и разделов (GET /api/catalog/get): [{ game_id, name, sections: [{ type_id, local_id, name }] }] */
+export async function getCatalog(lang = 'ru') {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    let res;
+    try {
+        res = await fetch('https://funpay.com/api/catalog/get', { method: 'GET', credentials: 'include', cache: 'no-store', signal: ctrl.signal,
+            headers: { 'Accept': 'application/json', 'Accept-Language': lang } });
+    } catch (e) {
+        throw new FunPayApiError(e && e.name === 'AbortError' ? 'FunPay API: таймаут' : `FunPay API: сеть (${e && e.message})`);
+    } finally {
+        clearTimeout(timer);
+    }
+    let body = null;
+    try { body = JSON.parse(await res.text()); } catch (_) {}
+    if (!res.ok || !body || body.status !== 'SUCCESS' || !body.data || !Array.isArray(body.data.games)) {
+        throw new FunPayApiError(`FunPay API: каталог, HTTP ${res.status}`, { status: res.status, auth: res.status === 401 || res.status === 403 });
+    }
+    return body.data.games;
+}
+
+const CUR_SIGN = { RUB: '₽', USD: '$', EUR: '€' };
+
+/** Баланс в валюте аккаунта строкой, как на сайте: "1 234,50 ₽". */
+export function accountBalanceText(acc) {
+    if (!acc || !acc.balances) return '';
+    const cur = acc.currency && acc.balances[acc.currency] ? acc.currency : Object.keys(acc.balances)[0];
+    if (!cur) return '';
+    const n = Number(acc.balances[cur].amount);
+    if (!Number.isFinite(n)) return '';
+    return `${n.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${CUR_SIGN[cur] || cur}`;
+}

@@ -64,9 +64,10 @@
             buyerHint.textContent = 'Покупатель заплатит ≈ …';
             try {
                 const bp = await window.FPTCommission.buyerPrice(nodeId, sp);
+                const cu = window.FPTCommission.unit ? await window.FPTCommission.unit(nodeId) : '₽';
                 if (myReq !== buyerReqId) return;
                 buyerHint.textContent = (bp != null)
-                    ? `Покупатель заплатит ≈ ${bp.toFixed(2).replace('.', ',')} ₽`
+                    ? `Покупатель заплатит ≈ ${bp.toFixed(2).replace('.', ',')} ${cu}`
                     : '';
             } catch (_) {
                 if (myReq === buyerReqId) buyerHint.textContent = '';
@@ -131,38 +132,77 @@
 
     // ── Chip attachment ───────────────────────────────────────────────────────
 
+    function offerIdOf(lotLink) {
+        return lotLink.getAttribute('data-offer') ||
+            (lotLink.getAttribute('href') || '').match(/(?:offer|id)=(\d+)/)?.[1] || null;
+    }
+
+    function priceOf(priceEl) {
+        // на странице цена округлена (4591 вместо 4591.16), точная лежит в data-s
+        const exact = parseFloat(priceEl.dataset.s);
+        if (Number.isFinite(exact)) return exact;
+        const div = priceEl.querySelector('div') || priceEl;
+        const m = div.textContent.replace(/\s+/g, '').replace(',', '.').match(/(\d+(?:\.\d+)?)/);
+        return m ? parseFloat(m[1]) : NaN;
+    }
+
+    // только помечаем ячейку: сам клик ловит один общий обработчик, поэтому
+    // перерисовка или копирование строк другими функциями ему не мешает
     function createPriceChip(lotLink) {
-        if (lotLink.dataset.fpInlinePrice) return;
-        const offerId = lotLink.getAttribute('data-offer') ||
-            (lotLink.getAttribute('href') || '').match(/offer=(\d+)/)?.[1];
-        if (!offerId) return;
-
         const priceEl = lotLink.querySelector('.tc-price');
-        if (!priceEl) return;
-        const priceDiv = priceEl.querySelector('div');
-        if (!priceDiv) return;
-
-        const priceMatch = priceDiv.textContent.replace(/\s+/g, ' ').trim().match(/([\d.,]+)/);
-        if (!priceMatch) return;
-
-        lotLink.dataset.fpInlinePrice = '1';
-
-        // Make price cell look interactive
+        if (!priceEl || priceEl.classList.contains('fp-ipe-trigger')) return;
+        if (!offerIdOf(lotLink) || !Number.isFinite(priceOf(priceEl))) return;
         priceEl.classList.add('fp-ipe-trigger');
         priceEl.title = 'Нажмите для редактирования цены';
+    }
 
-        priceEl.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-
-            const currentText = priceDiv.textContent.replace(/\s+/g, ' ').trim();
-            const match = currentText.match(/([\d.,]+)/);
-            const currentPrice = match ? parseFloat(match[1].replace(',', '.')) : 0;
-
-            createPopup(priceEl, currentPrice, async (newPrice) => {
-                return await saveLotPrice(offerId, newPrice, priceEl);
-            });
+    function onPriceClick(e) {
+        const priceEl = e.target.closest && e.target.closest('a.tc-item .tc-price.fp-ipe-trigger');
+        if (!priceEl || e.target.closest('.fpt-open-lot')) return;
+        const lotLink = priceEl.closest('a.tc-item');
+        const offerId = lotLink && offerIdOf(lotLink);
+        if (!offerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        const currentPrice = priceOf(priceEl);
+        createPopup(priceEl, Number.isFinite(currentPrice) ? currentPrice : 0, async (newPrice) => {
+            return await saveLotPrice(offerId, newPrice, priceEl);
         });
+    }
+
+    // ── Lot form ──────────────────────────────────────────────────────────────
+
+    // Поля формы редактирования лота прямо здесь, без фонового документа
+    function parseOfferForm(html) {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const form = doc.querySelector('form.form-offer-editor');
+        if (!form) {
+            const lead = doc.querySelector('p.lead');
+            throw new Error(lead ? lead.textContent.trim() : 'Форма лота не найдена');
+        }
+        const data = {};
+        form.querySelectorAll('input[name]').forEach(el => {
+            const type = (el.getAttribute('type') || '').toLowerCase();
+            if (type === 'radio') {
+                if (el.hasAttribute('checked')) data[el.name] = el.getAttribute('value') || 'on';
+                return;
+            }
+            if (type === 'checkbox') {
+                if (el.hasAttribute('checked')) data[el.name] = el.getAttribute('value') || 'on';
+                else if (!(el.name in data)) data[el.name] = '';
+                return;
+            }
+            data[el.name] = el.getAttribute('value') || '';
+        });
+        form.querySelectorAll('textarea[name]').forEach(el => { data[el.name] = el.textContent || ''; });
+        form.querySelectorAll('select[name]').forEach(el => {
+            const group = el.closest('.form-group');
+            if (group && group.classList.contains('hidden')) return;
+            const opt = el.querySelector('option[selected]') || el.querySelector('option');
+            data[el.name] = opt ? (opt.getAttribute('value') ?? opt.textContent) : '';
+        });
+        return data;
     }
 
     // ── Save ──────────────────────────────────────────────────────────────────
@@ -174,16 +214,14 @@
             if (!editResp.ok) throw new Error('Не удалось загрузить форму');
             const editHtml = await editResp.text();
 
-            const formData = await new Promise(r =>
-                chrome.runtime.sendMessage({ target: 'offscreen', action: 'parseLotEditPage', html: editHtml }, d => r(d))
-            );
-            if (!formData) throw new Error('Не удалось разобрать форму лота');
+            const formData = parseOfferForm(editHtml);
+            if (!('price' in formData)) throw new Error('В форме лота нет поля цены');
 
             formData.price = newPrice.toFixed(2);
+            delete formData.location;
 
             const appData = getAppData();
-            const csrf = formData.csrf_token || appData.csrf_token ||
-                document.cookie.match(/csrftoken=([^;]+)/)?.[1];
+            const csrf = formData.csrf_token || appData['csrf-token'] || appData.csrf_token;
             if (!csrf) throw new Error('CSRF-токен не найден');
             formData.csrf_token = csrf;
 
@@ -199,7 +237,10 @@
 
             if (!saveResp.ok) throw new Error(`Ошибка сервера: ${saveResp.status}`);
             const result = await saveResp.json().catch(() => ({}));
-            if (result.error) throw new Error(result.error);
+            if (result.error || (result.errors && result.errors.length)) {
+                const list = Array.isArray(result.errors) ? result.errors.map(e => Array.isArray(e) ? e[1] : e).join('; ') : '';
+                throw new Error(list || (typeof result.error === 'string' ? result.error : 'FunPay не сохранил лот'));
+            }
 
             // Update displayed price
             const priceDiv = priceEl.querySelector('div');
@@ -208,6 +249,7 @@
                 const unitHtml = unitSpan ? unitSpan.outerHTML : '<span class="unit">₽</span>';
                 priceDiv.innerHTML = `${newPrice.toFixed(2)} ${unitHtml}`;
             }
+            priceEl.dataset.s = String(Number(newPrice.toFixed(2)));
 
             showNotification(`Цена обновлена: ${newPrice.toFixed(2)} ₽`);
             return true;
@@ -220,7 +262,7 @@
     // ── Init ──────────────────────────────────────────────────────────────────
 
     function attachChipsToPage() {
-        document.querySelectorAll('a.tc-item[data-offer]').forEach(createPriceChip);
+        document.querySelectorAll('a.tc-item[data-offer], a.tc-item[href*="offer"]').forEach(createPriceChip);
     }
 
     function initInlinePriceEditor() {
@@ -231,6 +273,8 @@
         const root = document.getElementById('content') || document.body;
         new MutationObserver(() => attachChipsToPage())
             .observe(root, { childList: true, subtree: true });
+
+        document.addEventListener('click', onPriceClick, true);
 
         // Close popup on outside click
         document.addEventListener('click', (e) => {

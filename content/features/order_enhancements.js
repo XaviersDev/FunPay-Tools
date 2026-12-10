@@ -164,15 +164,17 @@ function initReviewRequestButtons() {
                     const raw = document.body.dataset.appData;
                     const d = JSON.parse(raw);
                     const u = Array.isArray(d) ? d[0] : d;
+                    // личный чат называется users-<меньший id>-<больший id>; числовой id покупателя
+                    // в node отправил бы сообщение не туда
+                    const me = Number(u.userId), him = Number(buyerId);
+                    if (!me || !him) throw new Error('не найден id аккаунта');
+                    const chatName = `users-${Math.min(me, him)}-${Math.max(me, him)}`;
 
                     const payload = {
-                        objects: JSON.stringify([{
-                            type: 'chat_node', id: buyerId, tag: '0',
-                            data: { node: buyerId, last_message: -1, content: '' }
-                        }]),
+                        objects: '[]',
                         request: JSON.stringify({
                             action: 'chat_message',
-                            data: { node: buyerId, content: template }
+                            data: { node: chatName, last_message: -1, content: template }
                         }),
                         csrf_token: u['csrf-token']
                     };
@@ -186,7 +188,11 @@ function initReviewRequestButtons() {
                         body: new URLSearchParams(payload)
                     });
 
-                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    if (res.status >= 500) throw new Error(`FunPay ответил ${res.status}. Проверьте чат: сообщение могло уйти`);
+                    const json = await res.json().catch(() => null);
+                    const err = !res.ok ? `HTTP ${res.status}` : (!json ? 'непонятный ответ FunPay'
+                        : (json.error || (json.response && (json.response.error || (json.response.url && 'нужно войти заново')))));
+                    if (err) throw new Error(typeof err === 'string' ? err : 'FunPay не принял сообщение');
                     showNotification('✓ Запрос на отзыв отправлен!');
                     btn.textContent = '✓ Отправлено';
 

@@ -249,7 +249,14 @@
 
     // ── Mount - insert after the game search form, with multiple fallbacks ─────
     function mount() {
-        if (document.getElementById(WRAP_ID)) return;
+        const early = document.getElementById(WRAP_ID);
+        if (early && early.dataset.fptEarly) {
+            // заготовку из navbar_early.js меняем на настоящую форму на том же месте
+            injectStyles();
+            early.replaceWith(buildForm());
+            return;
+        }
+        if (early) return;
         // Try multiple possible anchor points (FunPay occasionally changes their markup)
         const anchor =
             document.querySelector('form.navbar-form.promo-games-filter') ||

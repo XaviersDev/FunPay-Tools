@@ -1253,6 +1253,55 @@ function parseOrdersPage(html) {
     return [...ids];
 }
 
+// Неподтверждённые заказы для заявки в ТП: номер и возраст заказа в минутах.
+// Возраст берём из ".tc-date-left" ("3 часа назад"), а если его нет, из даты ".tc-date-time".
+function orderAgeMinutes(row) {
+    const left = (row.querySelector('.tc-date-left')?.textContent || '').toLowerCase().trim();
+    if (left) {
+        if (/только что|just now|щойно/.test(left)) return 0;
+        const n = parseInt((left.match(/\d+/) || ['1'])[0], 10);
+        if (/сек|second/.test(left)) return 0;
+        if (/мин|minute|хвилин/.test(left)) return n;
+        if (/годин|час|hour/.test(left)) return n * 60;
+        if (/дн|день|дня|day|доб/.test(left)) return n * 1440;
+        if (/недел|week|тижн/.test(left)) return n * 10080;
+        if (/месяц|month|місяц/.test(left)) return n * 43200;
+        if (/год|лет|year|рік|рок/.test(left)) return n * 525600;
+    }
+    const t = (row.querySelector('.tc-date-time')?.textContent || '').toLowerCase().trim();
+    if (!t) return null;
+    const tm = t.match(/(\d{1,2}):(\d{2})/);
+    const d = new Date();
+    if (tm) d.setHours(+tm[1], +tm[2], 0, 0);
+    if (/сегодня|today|сьогодні/.test(t)) return Math.max(0, Math.round((Date.now() - d) / 60000));
+    if (/вчера|yesterday|вчора/.test(t)) { d.setDate(d.getDate() - 1); return Math.max(0, Math.round((Date.now() - d) / 60000)); }
+    const months = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+    const mi = months.findIndex(m => t.includes(m));
+    const dm = t.match(/(\d{1,2})\s+[а-яa-z]/);
+    if (mi < 0 || !dm) return null;
+    const y = (t.match(/\b(20\d{2})\b/) || [])[1];
+    d.setMonth(mi, +dm[1]);
+    if (y) d.setFullYear(+y); else if (d > Date.now() + 36 * 3600e3) d.setFullYear(d.getFullYear() - 1);
+    return Math.max(0, Math.round((Date.now() - d) / 60000));
+}
+
+function parseUnconfirmedOrders(html) {
+    const doc = window.__fptParseHTML(html);
+    const orders = [];
+    doc.querySelectorAll('a.tc-item[href*="/orders/"]').forEach(row => {
+        const m = (row.getAttribute('href') || '').match(/\/orders\/([A-Z0-9]{8})/);
+        if (!m) return;
+        // только оплаченные и не закрытые: закрытые и возвраты пропускаем, даже если фильтр FunPay их отдал
+        const st = row.querySelector('.tc-status');
+        const stText = (st?.textContent || '').toLowerCase();
+        const cls = (row.getAttribute('class') || '') + ' ' + (st?.getAttribute('class') || '');
+        if (/text-success|warning/.test(cls) || /закрыт|возврат|closed|refund|повернен/.test(stText)) return;
+        orders.push({ id: m[1], ageMin: orderAgeMinutes(row) });
+    });
+    const cont = doc.querySelector("input[type='hidden'][name='continue']");
+    return { orders, next: cont ? cont.value : null };
+}
+
 // Detailed parse of the sales/orders list (used by Telegram notifications + /orders).
 function parseOrdersDetailed(html) {
     const doc = window.__fptParseHTML(html);
@@ -1471,6 +1520,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             break;
         case 'parseOrdersPage':
             sendResponse(parseOrdersPage(message.html));
+            break;
+        case 'parseUnconfirmedOrders':
+            sendResponse(parseUnconfirmedOrders(message.html));
             break;
         case 'parseOrdersDetailed':
             sendResponse(parseOrdersDetailed(message.html));

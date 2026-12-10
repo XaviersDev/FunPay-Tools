@@ -28,6 +28,9 @@ async function loadBuyerHistory(buyerUsername) {
     try {
         const url = `https://funpay.com/orders/trade?buyer=${encodeURIComponent(buyerUsername)}`;
         const res = await fetch(url, { method: 'GET', credentials: 'include' });
+        // FunPay запоминает фильтр по покупателю: сразу возвращаем пустой, иначе следующая
+        // подгрузка заказов (статистика, список продаж) покажет только этого покупателя
+        fetch('https://funpay.com/orders/trade?id=&buyer=&state=&game=', { method: 'GET', credentials: 'include' }).catch(() => {});
         if (!res.ok) return [];
         const html = await res.text();
 

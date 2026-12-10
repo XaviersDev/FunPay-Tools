@@ -1909,9 +1909,8 @@ html {
     scroll-behavior: smooth;
 }
 
-body:not(.funpay-redesigned) #content {
-    visibility: hidden;
-}
+/* Содержимое страницы больше не прячется, пока расширение запускается: раньше из-за этого
+   после каждого перехода на секунду были видны только фон и шапка, без лотов */
 
 body.funpay-redesigned {
     background-color: var(--fp-bg-main) !important;
@@ -2820,31 +2819,8 @@ body.funpay-redesigned .promo-games {
     color: var(--fpt-text, #eee);
 }
 
-.lot-box {
-    width: 21px;
-    height: 21px;
-    border: 2px solid rgba(156, 156, 156, 0.8);
-    border-radius: 5px;
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    box-sizing: border-box;
-    margin: 0;
-    cursor: pointer;
-}
 
-.lot-mark {
-    width: 13px;
-    height: 13px;
-    border-radius: 4px;
-    background-color: rgba(156, 156, 156, 0.8);
-    opacity: 0;
-    transition: opacity 0.2s;
-}
 
-.lot-box input:checked + .lot-mark {
-    opacity: 1;
-}
 
 .action-lots {
     width: auto;
@@ -2859,66 +2835,10 @@ body.funpay-redesigned .promo-games {
     width: 80px;
 }
 
-.actions {
-    width: 100%;
-    z-index: 1000;
-    display: none;
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    background-color: var(--fpt-surface, #1e1e1e);
-    border-top: 1px solid var(--fpt-border, #333);
-    padding: 15px 20px;
-    font-family:'Franklin Gothic Medium', 'Arial Narrow', Arial, sans-serif;
-    justify-content: space-between;
-    align-items: center;
-    box-shadow: 0 -5px 15px rgba(0,0,0,0.2);
-}
-#fp-chip-delete-warning {
-    z-index: 1001;
-    max-width: 90vw;
-    background-color: #3a2a12;
-    color: #ffcf8f;
-    border: 1px solid rgba(255, 176, 80, 0.5);
-    border-bottom: none;
-    border-radius: 8px 8px 0 0;
-    padding: 8px 16px;
-    font-size: 13px;
-    font-weight: 600;
-    text-align: center;
-    line-height: 1.35;
-    box-shadow: 0 -4px 14px rgba(0,0,0,0.3);
-    pointer-events: none;
-    font-family: Inter, 'Segoe UI', sans-serif;
-}
 
-.actions div {
-    display: flex;
-    gap: 10px;
-}
 
-.actions span.log {
-    color: var(--fpt-text-muted, #ccc);
-    font-size: 14px;
-}
 
-.action-lot {
-    background: var(--fpt-accent, #1b75bb);
-    border: none;
-    padding: 10px 18px;
-    border-radius: 20px;
-    width: auto;
-    font-family: 'Segoe UI', sans-serif;
-    color: #fff;
-    font-weight: bold;
-    cursor: pointer;
-    transition: all 0.2s ease;
-}
 
-.action-lot:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 10px rgba(0,0,0,0.2);
-}
 
 .calc-btn.is-depressed {
     background-color: #fdb44b;
@@ -3861,92 +3781,15 @@ body.funpay-redesigned .promo-games {
     background: rgba(255, 255, 255, 0.25);
 }
 
-.action-lot.price-editor {
-    background: linear-gradient(45deg, #16a085, #f4d03f);
-}
 
-#fp-price-editor-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background: rgba(0,0,0,0.7);
-    backdrop-filter: blur(5px);
-    z-index: 10001;
-    display: none;
-    justify-content: center;
-    align-items: center;
-}
 
-#fp-price-editor-popup {
-    background: var(--fpt-surface, #1e1e1e);
-    border-radius: 12px;
-    border: 1px solid var(--fpt-border, #333);
-    padding: 25px 30px;
-    width: 90%;
-    max-width: 450px;
-    box-shadow: 0 10px 40px rgba(0,0,0,0.4);
-    text-align: center;
-}
 
-#fp-price-editor-popup h3 {
-    margin-top: 0;
-    font-size: 20px;
-    color: var(--fpt-text, #eee);
-}
 
-#fp-price-editor-popup p {
-    color: var(--fpt-text-muted, #aaa);
-    font-size: 14px;
-    line-height: 1.5;
-    margin-bottom: 20px;
-}
 
-#fp-price-change-input {
-    width: 100%;
-    padding: 12px;
-    font-size: 16px;
-    border-radius: 8px;
-    border: 1px solid var(--fpt-border, #444);
-    background: var(--fpt-surface, #2a2a2a);
-    color: #fff;
-    text-align: center;
-    box-sizing: border-box;
-}
 
-.price-editor-actions {
-    display: flex;
-    gap: 15px;
-    margin-top: 25px;
-}
 
-.price-editor-actions button {
-    flex: 1;
-    padding: 12px;
-    border-radius: 25px;
-    font-size: 15px;
-    font-weight: bold;
-    border: none;
-    cursor: pointer;
-    transition: all 0.2s;
-}
 
-#fp-price-editor-apply {
-    background: #27ae60;
-    color: white;
-}
-#fp-price-editor-apply:hover {
-    background: #2ecc71;
-}
 
-#fp-price-editor-cancel {
-    background: #555;
-    color: white;
-}
-#fp-price-editor-cancel:hover {
-    background: #666;
-}
 
 .fp-tools-import-btn {
     background: #16a085;
@@ -4197,9 +4040,11 @@ body.funpay-redesigned .promo-games {
   100% { background: rgba(255, 0, 0, 0.05); }
 }
 
+/* строки FunPay с классом warning (возвраты, выключенные лоты): статичная подсветка.
+   Раньше тут было бесконечное мигание и размытие фона под каждой строкой: на страницах
+   с сотнями выключенных лотов это грузило браузер постоянно, даже когда ничего не происходит */
 .warning {
-    animation: redPulse 6s ease-in-out infinite;
-    backdrop-filter: blur(6px); 
+    background: rgba(255, 0, 0, 0.06);
     border-radius: 16px;
     border: 1px solid rgba(255, 0, 0, 0.4);
     padding: 14px 18px;
@@ -4209,7 +4054,6 @@ body.funpay-redesigned .promo-games {
 
 .warning:hover {
     box-shadow: 0 0 12px 2px rgba(255, 0, 0, 0.4), 0 0 24px 4px rgba(255, 0, 0, 0.1) inset;
-    transform: scale(1.02);
 }
 
 /* === Улучшенная панель управления темами (Версия 3) === */
@@ -4950,6 +4794,36 @@ input:checked + .slider:before {
     flex: 0 1 200px;
 }
 
+/* Поле-диапазон ("Количество подписчиков: от / до", lots/702 и др.). Как у самого FunPay:
+   подпись слева, два поля справа, всё в одну строку с остальными фильтрами.
+   У FunPay есть своё правило .lot-field .lot-field-range-box{display:inline-block}, а стили
+   страницы при равной специфичности перебивают стили расширения, поэтому селекторы длиннее. */
+/* селект не должен вылезать из своего поля на соседний фильтр */
+.showcase-filters .lot-field > select.form-control {
+    width: 100%;
+    max-width: 100%;
+}
+.showcase-filters .lot-field:has(.lot-field-range-box) {
+    flex: 0 0 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+}
+.showcase-filters .lot-field:has(.lot-field-range-box) > .control-label {
+    margin: 0;
+    white-space: nowrap;
+}
+.showcase-filters .lot-field .lot-field-range-box {
+    display: flex;
+    gap: 6px;
+}
+.showcase-filters .lot-field .lot-field-range-box .lot-field-range {
+    width: 84px !important;
+    margin: 0 !important;
+}
+
 /* Радио-бокс (Premier / Competitive / FACEIT / Напарники ...) НЕ фиксируем на 200px -
    ему нужно много места под кнопки. Иначе кнопки вылезали и «разбрасывались». */
 .showcase-filters .lot-field:has(.lot-field-radio-box) {
@@ -5521,9 +5395,6 @@ a.contact-item:hover {
 }
 
 /* --- Стили для обновленного редактора цен --- */
-#fp-price-editor-popup p {
-    margin-bottom: 10px;
-}
 .price-editor-instructions {
     text-align: left;
     margin: 15px 0;
@@ -5558,9 +5429,6 @@ a.contact-item:hover {
     padding: 2px 5px;
     border-radius: 4px;
     font-family: monospace;
-}
-#fp-price-change-input {
-    margin-top: 10px;
 }
 .chat {
     backdrop-filter: none !important;
@@ -7334,40 +7202,6 @@ a.contact-item:hover {
 #fpt-appearance-preview .chat-template-btn,
 #fpt-appearance-preview .custom-chat-template-btn{ width:100%; }
 
-/* ── Редактор цен (профиль): режимы/проценты/округление/превью ── */
-#fp-price-editor-popup{ text-align:left; max-width:460px; }
-.fp-pe-head{ display:flex;align-items:center;justify-content:space-between;margin-bottom:4px; }
-.fp-pe-head h3{ margin:0; }
-.fp-pe-x{ background:transparent;border:none;color:var(--fpt-text-muted, #9aa0c2);font-size:24px;cursor:pointer;line-height:1;padding:0 4px; }
-.fp-pe-x:hover{ color:var(--fpt-text, #fff); }
-.fp-pe-sub{ color:var(--fpt-text-muted, #9aa0c2) !important;font-size:13px !important;margin:0 0 14px !important; }
-.fp-pe-label{ font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--fpt-text-muted, #7a80a6);display:block;margin-bottom:6px; }
-.fp-pe-modes{ display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px; }
-.fp-pe-mode{
-    flex:1 1 auto;min-width:84px;padding:8px 6px;border-radius:8px;border:1.5px solid var(--fpt-border, #2a2d44);
-    background:var(--fpt-surface, #15161d);color:var(--fpt-text-muted, #aeb3d4);font-size:12px;font-weight:600;cursor:pointer;transition:all .14s;
-}
-.fp-pe-mode:hover{ border-color:var(--fpt-border, #3a3f63);color:var(--fpt-text, #fff); }
-.fp-pe-mode.active{ background:var(--fpt-accent-soft, rgba(27,117,187,.18));border-color:var(--fpt-accent, #1b75bb);color:var(--fpt-accent, #1b75bb);box-shadow:0 0 0 1px var(--fpt-accent-soft, rgba(27,117,187,.35)) inset; }
-.fp-pe-row{ display:flex;align-items:center;gap:8px;margin-bottom:12px; }
-.fp-pe-row input{ flex:1; }
-.fp-pe-unit{ color:var(--fpt-text-muted, #9aa0c2);font-weight:700;min-width:16px; }
-.fp-pe-opts{ display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:14px;font-size:12px;color:var(--fpt-text-muted, #9aa0c2); }
-.fp-pe-check{ display:flex;align-items:center;gap:6px;cursor:pointer; }
-.fp-pe-check input{ accent-color:var(--fpt-accent, #1b75bb); }
-.fp-pe-minmax{ display:flex;align-items:center;gap:5px; }
-.fp-pe-minmax input{ width:74px;padding:6px;border-radius:6px;border:1px solid var(--fpt-border, #2a2d44);background:var(--fpt-surface, #15161d);color:#fff;font-size:12px;box-sizing:border-box; }
-.fp-pe-preview-head{ font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--fpt-text-muted, #7a80a6);margin-bottom:6px; }
-.fp-pe-preview-list{ background:var(--fpt-surface-2, rgba(0,0,0,.25));border:1px solid var(--fpt-border, #1e2030);border-radius:8px;max-height:160px;overflow-y:auto;margin-bottom:4px; }
-.fp-pe-preview-empty{ padding:14px 12px;font-size:12px;color:var(--fpt-text-muted, #7a80a6);text-align:center; }
-.fp-pe-preview-row{ display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--fpt-border, #1a1c28);font-size:12.5px; }
-.fp-pe-preview-row:last-child{ border-bottom:none; }
-.fp-pe-preview-name{ flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fpt-text-muted, #aab0d0);text-align:left; }
-.fp-pe-preview-prices{ display:flex;align-items:center;gap:6px;flex-shrink:0; }
-.fp-pe-old{ color:var(--fpt-text-muted, #7a80a6); }
-.fp-pe-arrow{ color:var(--fpt-text-muted, #5a5f7a); }
-.fp-pe-new{ color:#cfd2e6; }
-.fp-pe-new-changed{ color:#7CFFB2; }
 
 /* кнопка «Применить изменения» в массовом редакторе была белой - делаем фирменной */
 #fp-bulk-apply-btn{ background:var(--fpt-accent, #1b75bb) !important;color:#fff !important;border:none !important; }
@@ -8549,3 +8383,199 @@ textarea.fp-cw-input { line-height:1.4; }
     overflow: hidden;
     word-break: break-word;
 }
+
+/* Производительность: декоративные анимации кнопки FP Tools крутятся только при наведении,
+   а не постоянно на каждой странице */
+#fpToolsButton:not(:hover) span,
+#fpToolsButton:not(:hover) span::before,
+#fpToolsButton:not(:hover) span::after {
+    animation: none !important;
+}
+
+/* ── Выбор лотов: галочки, нижняя панель действий и редактор цен в стиле FunPay ──
+   FunPay ставит всем нативным чекбоксам appearance:none, поэтому квадрат с галочкой рисуем сами. */
+.lot-box, .fpt-cbox {
+    width: 18px; height: 18px; flex: 0 0 18px;
+    display: inline-flex; align-items: center; justify-content: center;
+    box-sizing: border-box; margin: 0; padding: 0; cursor: pointer; position: relative;
+    border: 1px solid color-mix(in srgb, var(--fpt-text, #222) 30%, transparent);
+    border-radius: 4px; background: var(--fpt-surface, #fff);
+    transition: background-color .12s, border-color .12s;
+}
+.lot-box:hover, .fpt-sel-all:hover .fpt-cbox, .fp-pe-check:hover .fpt-cbox { border-color: var(--fpt-accent, #4384d0); }
+.lot-box:has(input:checked), .lot-box:has(input:indeterminate),
+.fpt-sel-all input:checked + .fpt-cbox, .fpt-sel-all input:indeterminate + .fpt-cbox,
+.fp-pe-check input:checked + .fpt-cbox { background: var(--fpt-accent, #4384d0); border-color: var(--fpt-accent, #4384d0); }
+.lot-mark {
+    width: 9px; height: 5px; margin-top: -2px; box-sizing: content-box;
+    border: solid #fff; border-width: 0 0 2px 2px; border-radius: 0; background: none;
+    transform: rotate(-45deg); opacity: 0; transition: opacity .12s;
+}
+.lot-box input:checked + .lot-mark, .fpt-sel-all input:checked + .fpt-cbox .lot-mark, .fp-pe-check input:checked + .fpt-cbox .lot-mark { opacity: 1; }
+.lot-box input:indeterminate + .lot-mark, .fpt-sel-all input:indeterminate + .fpt-cbox .lot-mark { opacity: 1; width: 8px; height: 0; margin: 0; border-width: 0 0 2px 0; transform: none; }
+.fpt-sel-all input, .fp-pe-check input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.fpt-sel-all input:focus-visible + .fpt-cbox, .fp-pe-check input:focus-visible + .fpt-cbox { outline: 2px solid var(--fpt-accent, #4384d0); outline-offset: 2px; }
+
+/* «Выбрать все / Отмена» рядом с заголовком «Предложения» */
+#fp-tools-selection-controls { align-items: center; gap: 14px; margin-left: 14px; vertical-align: middle; text-transform: none; letter-spacing: 0; font-weight: normal; font-size: 13px; }
+.fpt-sel-all { display: inline-flex; align-items: center; gap: 8px; margin: 0; cursor: pointer; font-weight: 600; color: var(--fpt-text, #222); position: relative; }
+.fpt-sel-cancel { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--fpt-accent, #4384d0); cursor: pointer; }
+.fpt-sel-cancel:hover { text-decoration: underline; }
+
+/* Нижняя панель: карточка по ширине контента, как блоки FunPay */
+.actions.fpt-lot-actions {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    width: min(1140px, calc(100vw - 32px)); box-sizing: border-box; z-index: 10050;
+    display: none; align-items: center; gap: 16px;
+    padding: 10px 10px 10px 20px;
+    background: var(--fpt-surface, #fff); color: var(--fpt-text, #222);
+    border: 1px solid var(--fpt-border, #e4e4e4); border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .16), 0 2px 6px rgba(0, 0, 0, .06);
+    font-family: inherit; font-size: 14px; line-height: 1.35;
+    animation: fpt-actions-in .18s ease-out;
+}
+@keyframes fpt-actions-in { from { opacity: 0; transform: translate(-50%, 12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+body.fpt-actions-open { padding-bottom: 96px; }
+.fpt-act-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.fpt-act-count { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.fpt-lot-actions .log { font-size: 12px; color: var(--fpt-text-muted, #8a8a8a); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fpt-lot-actions .log.fpt-act-error { color: #d0011b; }
+.fpt-act-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+
+.action-lot {
+    height: 36px; padding: 0 14px; box-sizing: border-box;
+    border: 1px solid var(--fpt-border, #e4e4e4); border-radius: 6px;
+    background: var(--fpt-surface, #fff); color: var(--fpt-accent, #4384d0);
+    font: inherit; font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer;
+    transition: border-color .12s, background-color .12s, filter .12s;
+}
+.action-lot:hover { border-color: currentColor; }
+.action-lot:focus-visible { outline: 2px solid var(--fpt-accent, #4384d0); outline-offset: 2px; }
+.action-lot:disabled { opacity: .55; cursor: wait; }
+.action-lot.pin-lot { color: #219653; }
+.action-lot.unpin-lot { color: #c0392b; }
+.action-lot.deactivate-lot { color: var(--fpt-text, #222); }
+/* залитые: главное действие и опасное */
+.action-lot.price-editor, .action-lot.clone-lots, .action-lot.activate-lot, .action-lot.delete-lot { color: #fff; border-color: transparent; }
+.action-lot.price-editor { background: var(--fpt-accent, #4384d0); }
+.action-lot.clone-lots { background: #7c5cff; }
+.action-lot.activate-lot { background: #27ae60; }
+.action-lot.delete-lot { background: #d0011b; margin-left: 6px; }
+.action-lot.price-editor:hover, .action-lot.clone-lots:hover, .action-lot.activate-lot:hover, .action-lot.delete-lot:hover { border-color: transparent; filter: brightness(1.08); }
+
+.fpt-act-clear {
+    width: 36px; height: 36px; flex: 0 0 36px; border: 0; border-radius: 6px; padding: 0;
+    background: transparent; color: var(--fpt-text-muted, #8a8a8a); font-size: 22px; line-height: 1; cursor: pointer;
+}
+.fpt-act-clear:hover { background: var(--fpt-surface-2, #f5f5f5); color: var(--fpt-text, #222); }
+
+#fp-chip-delete-warning {
+    z-index: 10051; max-width: min(720px, 90vw); box-sizing: border-box;
+    background: #fff7e8; color: #8a5300; border: 1px solid #f3cf8e; border-radius: 8px;
+    padding: 8px 14px; font-size: 13px; font-weight: 600; text-align: center; line-height: 1.35;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .12); pointer-events: none; font-family: inherit;
+}
+.fpt-theme-dark #fp-chip-delete-warning { background: #3a2a12; color: #ffcf8f; border-color: rgba(255, 176, 80, .45); }
+
+@media (max-width: 767px) {
+    .actions.fpt-lot-actions { bottom: 8px; width: calc(100vw - 16px); flex-wrap: wrap; gap: 8px; padding: 10px 8px 8px 14px; }
+    .fpt-act-info { flex: 1 1 calc(100% - 50px); }
+    .fpt-act-btns { order: 3; flex: 1 1 100%; flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; padding-bottom: 2px; }
+    .action-lot.delete-lot { margin-left: 0; }
+    body.fpt-actions-open { padding-bottom: 130px; }
+}
+@media (prefers-reduced-motion: reduce) { .actions.fpt-lot-actions { animation: none; } }
+
+/* Редактор цен: окно как модалки FunPay */
+#fp-price-editor-overlay {
+    position: fixed; inset: 0; z-index: 10060; display: none; justify-content: center; align-items: center;
+    background: rgba(0, 0, 0, .45);
+}
+#fp-price-editor-popup {
+    width: calc(100% - 32px); max-width: 500px; max-height: calc(100vh - 32px); overflow-y: auto; box-sizing: border-box;
+    padding: 24px 24px 20px; text-align: left; font-family: inherit; font-size: 14px;
+    background: var(--fpt-surface, #fff); color: var(--fpt-text, #222);
+    border: 1px solid var(--fpt-border, transparent); border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, .28);
+}
+.fp-pe-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fp-pe-head h3 { margin: 0; font-size: 20px; font-weight: 700; color: inherit; }
+.fp-pe-x { width: 32px; height: 32px; border: 0; border-radius: 6px; background: transparent; color: var(--fpt-text-muted, #8a8a8a); font-size: 24px; line-height: 1; cursor: pointer; padding: 0; }
+.fp-pe-x:hover { background: var(--fpt-surface-2, #f5f5f5); color: var(--fpt-text, #222); }
+#fp-price-editor-popup .fp-pe-sub { margin: 4px 0 18px; font-size: 13px; color: var(--fpt-text-muted, #8a8a8a); }
+.fp-pe-label { margin-bottom: 8px; font-size: 13px; font-weight: 700; }
+.fp-pe-modes { display: grid; grid-template-columns: repeat(5, 1fr); margin-bottom: 12px; border: 1px solid var(--fpt-border, #e4e4e4); border-radius: 6px; overflow: hidden; }
+.fp-pe-mode {
+    min-width: 0; padding: 9px 4px; border: 0; border-left: 1px solid var(--fpt-border, #e4e4e4);
+    background: var(--fpt-surface, #fff); color: var(--fpt-text, #222);
+    font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.2; cursor: pointer; transition: background-color .12s, color .12s;
+}
+.fp-pe-mode:first-child { border-left: 0; }
+.fp-pe-mode:hover { background: var(--fpt-surface-2, #f5f5f5); }
+.fp-pe-mode.active, .fp-pe-mode.active:hover { background: var(--fpt-accent, #4384d0); color: #fff; }
+.fp-pe-row { position: relative; margin-bottom: 14px; }
+#fp-price-change-input {
+    width: 100%; height: 44px; box-sizing: border-box; padding: 0 44px 0 14px;
+    border: 1px solid var(--fpt-border, #e4e4e4); border-radius: 6px; outline: none;
+    background: var(--fpt-surface, #fff); color: var(--fpt-text, #222);
+    font: inherit; font-size: 18px; font-weight: 700; text-align: left; box-shadow: none;
+}
+#fp-price-change-input:focus, .fp-pe-minmax input:focus { border-color: var(--fpt-accent, #4384d0); box-shadow: 0 0 0 3px var(--fpt-accent-soft, rgba(67, 132, 208, .15)); }
+.fp-pe-unit { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); font-size: 16px; font-weight: 700; color: var(--fpt-text-muted, #8a8a8a); pointer-events: none; }
+.fp-pe-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
+.fp-pe-minmax { display: flex; flex-direction: column; gap: 5px; margin: 0; font-size: 12px; font-weight: 600; color: var(--fpt-text-muted, #8a8a8a); }
+.fp-pe-minmax input {
+    width: 100%; height: 36px; box-sizing: border-box; padding: 0 10px; outline: none;
+    border: 1px solid var(--fpt-border, #e4e4e4); border-radius: 6px;
+    background: var(--fpt-surface, #fff); color: var(--fpt-text, #222); font: inherit; font-size: 14px; font-weight: 600;
+}
+.fp-pe-minmax input::placeholder { color: var(--fpt-text-muted, #8a8a8a); font-weight: 400; opacity: .8; }
+.fp-pe-check { grid-column: 1 / -1; display: inline-flex; align-items: center; gap: 9px; margin: 0; cursor: pointer; position: relative; font-size: 14px; font-weight: 600; color: var(--fpt-text, #222); justify-self: start; }
+.fp-pe-preview-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
+.fp-pe-preview-count { font-size: 12px; font-weight: 600; color: var(--fpt-text-muted, #8a8a8a); }
+.fp-pe-preview-list { max-height: 180px; overflow-y: auto; border: 1px solid var(--fpt-border, #e4e4e4); border-radius: 6px; background: var(--fpt-surface-2, #fafafa); }
+.fp-pe-preview-empty { padding: 16px 12px; font-size: 13px; text-align: center; color: var(--fpt-text-muted, #8a8a8a); }
+.fp-pe-preview-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--fpt-border, #ececec); font-size: 13px; }
+.fp-pe-preview-row:first-child { border-top: 0; }
+.fp-pe-preview-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-pe-preview-prices { display: flex; align-items: center; gap: 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.fp-pe-old { color: var(--fpt-text-muted, #8a8a8a); }
+.fp-pe-arrow { color: var(--fpt-text-muted, #8a8a8a); }
+.fp-pe-new { color: var(--fpt-text, #222); }
+.fp-pe-new-changed { color: #219653; }
+.fpt-theme-dark .fp-pe-new-changed { color: #6fdc9b; }
+.price-editor-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.price-editor-actions button { height: 40px; padding: 0 20px; border-radius: 6px; font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; transition: border-color .12s, filter .12s; }
+#fp-price-editor-cancel { background: var(--fpt-surface, #fff); color: var(--fpt-accent, #4384d0); border: 1px solid var(--fpt-border, #e4e4e4); }
+#fp-price-editor-cancel:hover { border-color: var(--fpt-accent, #4384d0); }
+#fp-price-editor-apply { background: var(--fpt-accent, #4384d0); color: #fff; border: 1px solid transparent; min-width: 130px; }
+#fp-price-editor-apply:hover { filter: brightness(1.08); }
+@media (max-width: 480px) {
+    .fp-pe-modes { grid-template-columns: repeat(3, 1fr); }
+    .fp-pe-mode:nth-child(4) { border-left: 0; }
+    .fp-pe-mode:nth-child(n+4) { border-top: 1px solid var(--fpt-border, #e4e4e4); }
+}
+.fp-pe-mode { white-space: nowrap; }
+#fp-price-change-input::-webkit-outer-spin-button, #fp-price-change-input::-webkit-inner-spin-button,
+.fp-pe-minmax input::-webkit-outer-spin-button, .fp-pe-minmax input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+#fp-price-change-input, .fp-pe-minmax input { -moz-appearance: textfield; appearance: textfield; }
+
+/* Карточка при наведении на цветной ник: откуда такой стиль */
+.fpt-nick-tip {
+    position: fixed; z-index: 10070; left: 0; top: 0; width: 272px; box-sizing: border-box; padding: 12px;
+    background: var(--fpt-surface, #fff); color: var(--fpt-text, #222);
+    border: 1px solid var(--fpt-border, #e4e4e4); border-radius: 10px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .18); font-family: inherit; font-size: 13px; line-height: 1.35; text-align: left;
+    opacity: 0; visibility: hidden; transform: translateY(4px); transition: opacity .14s, transform .14s, visibility 0s linear .14s;
+}
+.fpt-nick-tip.show { opacity: 1; visibility: visible; transform: none; transition: opacity .14s, transform .14s; }
+.fpt-nick-tip-row { display: flex; gap: 10px; align-items: flex-start; }
+.fpt-nick-tip-row img { width: 32px; height: 32px; border-radius: 8px; flex: 0 0 32px; }
+.fpt-nick-tip-row b { display: block; font-size: 13.5px; font-weight: 700; margin-bottom: 2px; }
+.fpt-nick-tip-row span { display: block; font-size: 12px; color: var(--fpt-text-muted, #8a8a8a); }
+.fpt-nick-tip-go {
+    display: block; width: 100%; height: 32px; margin-top: 10px; border: 0; border-radius: 6px; cursor: pointer;
+    background: var(--fpt-accent, #4384d0); color: #fff; font: inherit; font-size: 13px; font-weight: 700;
+}
+.fpt-nick-tip-go:hover { filter: brightness(1.08); }
+@media (hover: none) { .fpt-nick-tip { display: none; } }
+@media (prefers-reduced-motion: reduce) { .fpt-nick-tip, .fpt-nick-tip.show { transition: none; transform: none; } }

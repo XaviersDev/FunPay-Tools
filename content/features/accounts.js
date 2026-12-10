@@ -114,16 +114,20 @@ async function renderAccountsList() {
 let _fptAccAutoRefreshing = false;
 async function maybeAutoRefreshAccounts() {
     if (_fptAccAutoRefreshing) return;
+    // Текущий аккаунт освежаем не чаще раза в минуту, остальные - раз в 55 минут.
+    // Снимок другого аккаунта фон делает только изолированным запросом (если сборка
+    // это умеет); иначе возвращает пустой снимок и сохраняются прежние значения.
+    const FRESH = 60 * 1000;
     const STALE = 55 * 60 * 1000;
     const now = Date.now();
-    const needsUpdate = fpToolsAccounts.some(a => a.key && (!a._snapTs || (now - a._snapTs) > STALE));
-    if (!needsUpdate) return;
+    let currentKey = null;
+    try { const r = await chrome.runtime.sendMessage({ action: 'getGoldenKey' }); currentKey = r && r.success ? r.key : null; } catch (_) {}
+    const due = fpToolsAccounts.filter(a => a.key && (!a._snapTs || (now - a._snapTs) > (a.key === currentKey ? FRESH : STALE)));
+    if (!due.length) return;
     _fptAccAutoRefreshing = true;
     try {
         let changed = false;
-        for (const account of fpToolsAccounts) {
-            if (!account.key) continue;
-            if (account._snapTs && (now - account._snapTs) <= STALE) continue;
+        for (const account of due) {
             const snap = await fptFetchAccountSnapshot(account.key);
             if (snap) {
                 account.avatar = snap.avatar || account.avatar || '';
@@ -143,10 +147,13 @@ async function maybeAutoRefreshAccounts() {
 // Кнопка ручного обновления данных всех аккаунтов (аватар/баланс/непрочитанные).
 async function fptRefreshAllAccounts() {
     showNotification('Обновляю данные аккаунтов…');
+    let fresh = 0, total = 0;
     for (const account of fpToolsAccounts) {
         if (!account.key) continue;
+        total++;
         const snap = await fptFetchAccountSnapshot(account.key);
         if (snap) {
+            if (snap.username) fresh++;
             account.avatar = snap.avatar || account.avatar || '';
             account.balance = snap.balance || account.balance || '';
             account.unread = typeof snap.unread === 'number' ? snap.unread : (account.unread || 0);
@@ -155,7 +162,9 @@ async function fptRefreshAllAccounts() {
     }
     await chrome.storage.local.set({ fpToolsAccounts });
     renderAccountsList();
-    showNotification('Данные аккаунтов обновлены.');
+    showNotification(fresh >= total
+        ? 'Данные аккаунтов обновлены.'
+        : 'Текущий аккаунт обновлён. Остальные обновятся при переключении на них.');
 }
 
 function setupAccountManagementHandlers() {

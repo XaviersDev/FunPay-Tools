@@ -879,9 +879,15 @@
     else init();
 
     const root = document.querySelector('.js-main-chat') || document.body;
+    // проверка не чаще раза в 250 мс: на странице раздела DOM меняется тысячами узлов
+    let pending = 0;
     new MutationObserver(() => {
-        if (document.querySelector('.chat-form-input') && !document.querySelector('.fpt-attach-btn')) installButton();
-        syncNativeVisibility();
+        if (pending) return;
+        pending = setTimeout(() => {
+            pending = 0;
+            if (document.querySelector('.chat-form-input') && !document.querySelector('.fpt-attach-btn')) installButton();
+            syncNativeVisibility();
+        }, 250);
     }).observe(root, { childList: true, subtree: true });
 
 })();

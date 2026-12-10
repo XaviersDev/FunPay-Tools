@@ -477,11 +477,14 @@ function initializeAILotAudit() {
 
     auditApplyCooldownUI();
 
+    // Месячный перерыв начинается только после того, как аудит дошёл до рекомендаций:
+    // если сервер ИИ упал на вопросах или на итогах, попытка не сгорает.
+    let auditRunning = false;
     startBtn.addEventListener('click', async () => {
+        if (auditRunning) return;
         const { allowed } = await auditCheckCooldown();
         if (!allowed) { showNotification('Аудит доступен раз в месяц.', true); return; }
-        await chrome.storage.local.set({ [AUDIT_COOLDOWN_KEY]: Date.now() });
-        auditApplyCooldownUI();
+        auditRunning = true;
         auditSetState('loading');
         _answers = {};
         _questions = [];
@@ -500,6 +503,8 @@ function initializeAILotAudit() {
         } catch (e) {
             auditSetState('start');
             showNotification(`Ошибка: ${e.message}`, true);
+        } finally {
+            auditRunning = false;
         }
     });
 
@@ -517,6 +522,8 @@ function initializeAILotAudit() {
                 try {
                     const recs = await auditGenerateRecommendations(_auditData, _questions, _answers);
                     auditShowResults(recs);
+                    await chrome.storage.local.set({ [AUDIT_COOLDOWN_KEY]: Date.now() });
+                    auditApplyCooldownUI();
                 } catch (e) {
                     auditSetState('survey');
                     showNotification(`Ошибка: ${e.message}`, true);

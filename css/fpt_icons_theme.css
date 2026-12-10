@@ -240,40 +240,7 @@ h3 .material-symbols-rounded {
     font-size: 22px;
 }
 
-/* ---------- 7. Compact chat header buttons (read-all / tagged-only) ---------- */
-/* These were overflowing the contacts panel. Shrink to small square icon buttons. */
-#fp-tools-read-all-btn,
-#fp-tools-filter-marked-btn {
-    width: 30px;
-    height: 30px;
-    min-width: 30px;
-    padding: 0 !important;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 7px;
-    flex: 0 0 auto;
-    box-sizing: border-box;
-    vertical-align: middle;
-    margin: 0 3px;
-}
-#fp-tools-read-all-btn .material-icons,
-#fp-tools-filter-marked-btn .material-icons {
-    font-size: 18px;
-    line-height: 1;
-}
-#fp-tools-filter-marked-btn .fp-tools-chat-toggle-slider {
-    width: 30px;
-    height: 30px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 7px;
-}
-/* prevent the chat header controls from forcing the contacts panel wider */
-.chat-full-header {
-    flex-wrap: wrap;
-}
+/* ---------- 7. (кнопки чата переехали в панель над списком, chat_list_tools.js) ---------- */
 
 /* ---------- 8. Clean image-upload button (no background) ---------- */
 /* Was the broken 🖼️ button overflowing the UI. Now a flat icon button, no fill. */
@@ -342,21 +309,6 @@ button.add-image-btn .material-symbols-rounded {
 
 /* ---------- 11. Tagged-only toggle width + smart-bump card alignment ---------- */
 /* The "только помеченные" toggle was too narrow and rendered crooked. Give it a stable box. */
-#fp-tools-filter-marked-btn.fp-tools-chat-toggle {
-    width: 30px !important;
-    height: 30px !important;
-    min-width: 30px;
-    flex: 0 0 30px;
-    overflow: visible;
-}
-#fp-tools-filter-marked-btn input[type="checkbox"] {
-    position: absolute;
-    opacity: 0;
-    width: 30px;
-    height: 30px;
-    margin: 0;
-    cursor: pointer;
-}
 
 /* Smart auto-raise card: align contents properly, even box. */
 .fpt-smart-bump-card {

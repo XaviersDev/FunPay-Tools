@@ -419,6 +419,14 @@ async function loadSavedSettings() {
     document.getElementById('showSalesStatsCheckbox').checked = settings.showSalesStats !== false;
     { const _fs=document.getElementById('showFinanceStatsCheckbox'); if(_fs) _fs.checked = settings.showFinanceStats !== false; }
     document.getElementById('hideBalanceCheckbox').checked = settings.hideBalance === true;
+    // холд в «Финансах»: по умолчанию показан, раньше скрыть можно было только ссылкой под ним, а вернуть никак
+    {
+        const hold = document.getElementById('fptShowHoldCheckbox');
+        if (hold) {
+            chrome.storage.local.get('fptWithdrawHoldOff').then((r) => { hold.checked = r.fptWithdrawHoldOff !== true; }).catch(() => { hold.checked = true; });
+            hold.onchange = () => { chrome.storage.local.set({ fptWithdrawHoldOff: !hold.checked }).catch(() => {}); };
+        }
+    }
     document.getElementById('viewSellersPromoCheckbox').checked = settings.viewSellersPromo !== false;
 
     // FPT: комиссия разделов и реальные цены — по умолчанию ВЫКЛ

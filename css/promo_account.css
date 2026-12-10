@@ -377,3 +377,5 @@
 .fpt-gift-modal .fpt-gift-modal-box { border-radius: 14px !important; overflow: hidden; }
 .fpt-gift-modal .fpt-gift-modal-box *:not(.fpt-gift-x):not([class*="ava"]) { border-radius: 7px; }
 .fpt-gift-modal .fpt-gift-modal-box .fpt-gift { border-radius: 0 !important; }
+#fptPopupRoot .fpt-dc-frame, #fptPopupRoot .fpt-dc-banner { position: relative; }
+.fpt-dc-new { position: absolute; top: 2px; right: 2px; z-index: 1; padding: 0 4px; border-radius: 4px; font-style: normal; font-size: 8px; font-weight: 800; line-height: 13px; letter-spacing: .02em; color: #1a1400; background: #ffd34d; pointer-events: none; }

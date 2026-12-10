@@ -1,16 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "FunPay Tools",
-  "version": "2.10.0",
-  "description": "Глобальное расширение для FunPay ⚡ 299+ инструментов • ИИ-помощник • Автоответчик • Аналитика • Автоматизация • Больше продаж",
+  "name": "__MSG_extName__",
+  "version": "2.11.4",
+  "default_locale": "ru",
+  "description": "__MSG_extDescription__",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "tabs",
     "cookies",
     "alarms",
     "offscreen",
-    "background",
-    "declarativeNetRequestWithHostAccess"
+    "background"
   ],
   "host_permissions": [
     "https://fptools-ai-server.vercel.app/*",
@@ -34,9 +35,18 @@
   ],
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "FP Tools"
+    "default_title": "FP Tools",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   },
   "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "background": {
@@ -44,6 +54,15 @@
     "type": "module"
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://funpay.com/*"
+      ],
+      "js": [
+        "content/fpt_client_header.js"
+      ],
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "https://support.funpay.com/*"
@@ -71,13 +90,20 @@
       ],
       "css": [
         "css/navbar_float.css",
-        "css/decor_early.css"
+        "css/decor_early.css",
+        "css/content_styles.css",
+        "css/image_generator.css",
+        "css/ai_creator.css",
+        "css/live_styler.css",
+        "css/fpt_icons_theme.css",
+        "css/promo_account.css"
       ],
       "run_at": "document_start",
       "all_frames": false,
       "js": [
         "content/navbar_early.js",
-        "content/decor_early.js"
+        "content/decor_early.js",
+        "content/features/chat_list_tools.js"
       ]
     },
     {
@@ -116,6 +142,7 @@
         "content/features/image_generator.js",
         "content/features/custom_sound.js",
         "content/features/custom_sound_editor.js",
+        "content/features/account_pause_notice.js",
         "content/features/misc.js",
         "content/features/ui_enhancements.js",
         "content/features/review_sorter.js",
@@ -139,6 +166,7 @@
         "content/ui/header_button_styler.js",
         "content/features/navbar_settings.js",
         "content/features/lot_notes.js",
+        "content/features/favorites.js",
         "content/features/lot_note_buttons.js",
         "content/features/chat_lot_note.js",
         "content/features/lot_context_menu.js",
@@ -152,6 +180,7 @@
         "content/features/chat_search.js",
         "content/features/order_enhancements.js",
         "content/features/blacklist.js",
+        "content/features/nick_fx.js",
         "content/features/epic_nicknames.js",
         "content/features/auto_delivery_ui.js",
         "content/features/rmthub_search.js",
@@ -170,15 +199,9 @@
         "content/features/slash_commands.js",
         "content/features/category_peek_panel.js",
         "content/features/chat_reply.js",
-        "content/features/lot_offer_actions.js"
-      ],
-      "css": [
-        "css/content_styles.css",
-        "css/image_generator.css",
-        "css/ai_creator.css",
-        "css/live_styler.css",
-        "css/fpt_icons_theme.css",
-        "css/promo_account.css"
+        "content/features/lot_offer_actions.js",
+        "content/features/review_nudge.js",
+        "content/features/wrapped.js"
       ],
       "run_at": "document_idle"
     }
@@ -187,10 +210,9 @@
     {
       "resources": [
         "sounds/*.mp3",
-        "background/remake.html",
-        "background/remake.js",
         "icons/*.png",
-        "fonts/*.woff2"
+        "fonts/*.woff2",
+        "wrapped/*.webp"
       ],
       "matches": [
         "https://funpay.com/*",

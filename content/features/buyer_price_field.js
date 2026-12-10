@@ -6,8 +6,22 @@
 (function () {
   'use strict';
 
-  const TEST_PRICE = 100000;
-  let multiplier = null; // 1 + комиссия/100 (рублёвая)
+  // Пробная цена для расчёта комиссии. 100 000 подходило только рублёвым аккаунтам:
+  // у продавцов в $ и € FunPay не считает такую цену, и поле писало "не удалось узнать комиссию".
+  const TEST_PRICE = 1000;
+  let multiplier = null; // цена покупателя / цена продавца в валюте продавца
+  let unit = '₽';        // валюта аккаунта продавца ($, €, ₽): берём из значка у поля цены
+
+  function sellerUnit(priceInput) {
+    const fb = priceInput.parentElement && priceInput.parentElement.querySelector('.form-control-feedback');
+    const t = fb ? fb.textContent.trim() : '';
+    return /^[$€₽]$/.test(t) ? t : '₽';
+  }
+  function sameUnit(u, want) {
+    u = (u == null ? '' : String(u)).trim();
+    if (want === '₽') return u === '₽' || /руб/i.test(u);
+    return u === want;
+  }
 
   function isEditPage() {
     const h = document.querySelector('h1.page-header');
@@ -42,8 +56,19 @@
       const j = await r.json();
       const methods = Array.isArray(j.methods) ? j.methods : null;
       if (!methods) return null;
-      const rub = methods.filter((x) => { const u = (x && x.unit ? String(x.unit) : '').trim(); return u === '₽' || /руб/i.test(u); });
-      const pool = rub.length ? rub : methods;
+      // только способы в валюте продавца: строки в других валютах уже включают курс обмена.
+      // Если значка у поля нет или он не совпал, валюту узнаём по самому расчёту:
+      // в валюте продавца цена покупателя от 1 до 2 пробных цен.
+      let pool = methods.filter((x) => x && sameUnit(x.unit, unit));
+      if (!pool.length) {
+        for (const u of ['₽', '$', '€']) {
+          const p = methods.filter((x) => x && sameUnit(x.unit, u));
+          const mn = Math.min(...p.map((x) => parseMoney(x.price)).filter((n) => n > 0));
+          if (mn / TEST_PRICE >= 0.999 && mn / TEST_PRICE < 2) { pool = p; unit = u; break; }
+        }
+        const fb = document.querySelector('#fpt-buyer-price-group .form-control-feedback');
+        if (fb) fb.textContent = unit;
+      }
       const prices = pool.map((x) => parseMoney(x && x.price)).filter((n) => Number.isFinite(n) && n > 0);
       if (!prices.length) return null;
       const minBuyer = Math.min(...prices);
@@ -68,7 +93,7 @@
     input.autocomplete = 'off';
     const feedback = document.createElement('span');
     feedback.className = 'form-control-feedback';
-    feedback.textContent = '₽';
+    feedback.textContent = unit;
     const help = document.createElement('p');
     help.className = 'help-block';
     help.textContent = 'Сколько заплатит покупатель.';
@@ -118,6 +143,7 @@
     if (!priceInput || document.getElementById('fpt-buyer-price-group')) return;
     const nodeId = getNodeId();
     if (!nodeId) return;
+    unit = sellerUnit(priceInput);
 
     const buyerInput = buildField(priceInput);
     if (!buyerInput) return;
@@ -136,6 +162,8 @@
   }
 
   function boot() {
+    // форма лота бывает только на страницах offerEdit; на остальных (там бывает 3000+ лотов) ничего не ищем
+    if (!/offerEdit/i.test(location.pathname)) return;
     let tries = 0;
     const iv = setInterval(() => {
       tries++;

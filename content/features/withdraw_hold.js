@@ -198,7 +198,7 @@
     foot.textContent = 'Считается по истории операций: поступления за последние 48 часов. ';
     const hide = document.createElement('a');
     hide.href = '#';
-    hide.textContent = 'У меня нет холда, скрыть';
+    hide.textContent = 'У меня нет холда, скрыть (вернуть: FP Tools ➦ Общие)';
     hide.onclick = async (e) => { e.preventDefault(); await sset({ [K_OFF]: true }); box.remove(); };
     foot.appendChild(hide);
     box.appendChild(foot);
@@ -220,7 +220,14 @@
       n.textContent = 'Похоже, твои последние выводы проходили сразу, без холда. Тогда выводить можно весь баланс.';
       box.insertBefore(n, box.lastChild);
     }
-    setInterval(async () => { try { render(await inflows(false)); } catch {} }, 30000);
+    if (!run.timer) run.timer = setInterval(async () => { if ((await sget(K_OFF))[K_OFF]) return; try { render(await inflows(false)); } catch {} }, 30000);
   }
+  // галочку «Показывать холд» включили в настройках: показываем сразу, без перезагрузки
+  try {
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area === 'local' && ch[K_OFF] && !ch[K_OFF].newValue && !document.getElementById('fptHoldBox')) run();
+      if (area === 'local' && ch[K_OFF] && ch[K_OFF].newValue) { const b = document.getElementById('fptHoldBox'); if (b) b.remove(); }
+    });
+  } catch {}
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run); else run();
 })();

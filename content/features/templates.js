@@ -165,9 +165,14 @@ async function applyTemplateToInput(chatInput, templateContent, images, sendOrde
             return { handledInBackground: false };
         }
 
+        let textFailed = false;
         const sendText = async () => {
             if (processedText && processedText.trim()) {
-                await chrome.runtime.sendMessage({ action: 'fptSendChatText', chatId, text: processedText.trim() });
+                const resp = await chrome.runtime.sendMessage({ action: 'fptSendChatText', chatId, text: processedText.trim() }).catch(e => ({ ok: false, error: e.message }));
+                if (!resp || !resp.ok) {
+                    textFailed = true;
+                    showNotification('Текст шаблона не отправился (' + (resp && resp.error || 'ошибка') + '), он оставлен в поле ввода.', true);
+                }
                 await new Promise(r => setTimeout(r, 300));
             }
         };
@@ -191,7 +196,15 @@ async function applyTemplateToInput(chatInput, templateContent, images, sendOrde
         } catch (e) {
             console.error('FP Tools: ошибка отправки шаблона с картинкой', e);
         }
-        chatInput.value = '';
+        // если текст не ушёл, кладём его в поле ввода, чтобы не пропал и его можно было отправить руками
+        if (textFailed) {
+            window.__fptProgrammaticInput = true;
+            chatInput.value = processedText.trim();
+            chatInput.dispatchEvent(new Event('input', { bubbles: true }));
+            window.__fptProgrammaticInput = false;
+        } else {
+            chatInput.value = '';
+        }
         return { handledInBackground: true };
     }
 

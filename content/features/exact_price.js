@@ -20,10 +20,14 @@ function initializeExactPrice() {
     const exactPriceButton = createElement('div', { class: 'set-exact-price' }, {}, 'Рассчитать, чтобы получить эту сумму');
     inputPrice.parentNode.insertBefore(exactPriceButton, inputPrice.nextSibling);
 
+    // Валюта продавца: значок у поля цены ($, € или ₽). Аккаунты бывают не только рублёвые.
+    const fb = inputPrice.parentElement && inputPrice.parentElement.querySelector('.form-control-feedback');
+    const unit = fb && /^[$€₽]$/.test(fb.textContent.trim()) ? fb.textContent.trim() : '₽';
+    const unitRe = unit === '₽' ? /[₽]|руб/i : (unit === '$' ? /\$/ : /€/);
+
     // Читает «сколько заплатит покупатель» из живой таблицы расчёта FunPay.
-    // ВАЖНО: поле цены продавца — в рублях, поэтому берём ТОЛЬКО рублёвые строки (₽),
-    // иначе Math.min цепляет $/€ (их числа мельче) и считает в чужой валюте.
-    // Среди рублёвых берём минимум — самый дешёвый для покупателя способ (напр. СБП).
+    // Берём только строки в валюте продавца: строки в других валютах уже включают курс.
+    // Среди них минимум: самый дешёвый для покупателя способ (напр. СБП).
     const readBuyerPriceRub = () => {
         const body = document.querySelector('.js-calc-table-body');
         if (!body) return null;
@@ -32,8 +36,7 @@ function initializeExactPrice() {
             const cell = tr.querySelector('td:last-child');
             if (!cell) return;
             const txt = cell.textContent;
-            // только рубли: символ ₽ или слово руб
-            if (!/[₽]|руб/i.test(txt)) return;
+            if (!unitRe.test(txt)) return;
             const n = parseFloat(txt.replace(/[^\d.,]/g, '').replace(/\s/g, '').replace(',', '.'));
             if (!isNaN(n) && n > 0) vals.push(n);
         });
@@ -80,7 +83,7 @@ function initializeExactPrice() {
             const sellerProbe = desiredAmount;
 
             if (buyerForProbe === null || buyerForProbe <= 0) {
-                showNotification('Не найдена рублёвая строка в таблице расчёта. Впишите цену, дождитесь таблицы и повторите.', true);
+                showNotification(`Не найдена строка в ${unit} в таблице расчёта. Впишите цену, дождитесь таблицы и повторите.`, true);
                 exactPriceButton.textContent = 'Рассчитать, чтобы получить эту сумму';
                 return;
             }
@@ -104,7 +107,7 @@ function initializeExactPrice() {
             }
 
             const finalSeller = parseFloat(inputPrice.value);
-            showNotification(`Цена продавца: ${finalSeller} ₽ — покупатель заплатит ≈ ${desiredAmount} ₽ (по самому дешёвому способу)`, false);
+            showNotification(`Цена продавца: ${finalSeller} ${unit}, покупатель заплатит ≈ ${desiredAmount} ${unit} (по самому дешёвому способу)`, false);
         } catch (e) {
             showNotification('Ошибка расчёта: ' + e.message, true);
         } finally {

@@ -18,8 +18,8 @@
 //   6. Persistent state: tags + dedup sets live in chrome.storage.local, so nothing is lost
 //      across worker restarts.
 //
-// Polling design ported from FP Tools's Runner: fresh RANDOM tag per cycle for
-// chat_bookmarks AND orders_counters, per-message dedup.
+// Опрос runner общий для всех (chat_runner.js): тег из прошлого ответа передаётся обратно,
+// поэтому без изменений FunPay отвечает коротко; дедуп сообщений по lastSeenMsgIds.
 
 import { runAutoResponderCycle } from './autoresponder.js';
 
@@ -36,11 +36,6 @@ let watchdogTimer = null;
 let running = false;
 let lastCycleStart = 0;
 let lastCycleOk = 0;
-
-// FP Tools: utils.random_tag() -> 8 hex chars. Fresh tag per cycle keeps FunPay returning data.
-export function randomTag() {
-    return Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
-}
 
 async function anyAutomationEnabled() {
     const { fpToolsAutoReplies = {} } = await chrome.storage.local.get('fpToolsAutoReplies');

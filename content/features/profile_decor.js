@@ -6,13 +6,15 @@
   'use strict';
   if (window.top !== window) return;
 
-  const CATALOG = {"base": "https://funpay.tools/decor/", "frames": [{"id": 1, "name": "Красный неон", "file": "frames/f01.webp"}, {"id": 2, "name": "Голубой неон", "file": "frames/f02.webp"}, {"id": 3, "name": "Фиолетовый неон", "file": "frames/f03.webp"}, {"id": 4, "name": "Оранжевый неон", "file": "frames/f04.webp"}, {"id": 5, "name": "Неоновый градиент", "file": "frames/f05.webp"}, {"id": 6, "name": "Серебряная орбита", "file": "frames/f06.webp"}, {"id": 7, "name": "Солнечная вспышка", "file": "frames/f07.webp"}, {"id": 8, "name": "Нимб", "file": "frames/f08.webp"}, {"id": 9, "name": "Молния", "file": "frames/f09.webp"}, {"id": 10, "name": "Чёрные розы", "file": "frames/f10.webp"}, {"id": 11, "name": "Белые розы", "file": "frames/f11.webp"}, {"id": 12, "name": "Фиолетовые розы", "file": "frames/f12.webp"}, {"id": 13, "name": "Лисичка", "file": "frames/f13.webp"}, {"id": 14, "name": "Чёрная кошка", "file": "frames/f14.webp"}, {"id": 15, "name": "Белая кошка", "file": "frames/f15.webp"}, {"id": 16, "name": "Бирюзовый вихрь", "file": "frames/f16.webp"}, {"id": 17, "name": "Листва", "file": "frames/f17.webp"}, {"id": 18, "name": "Полумесяц", "file": "frames/f18.webp"}, {"id": 19, "name": "Крылья", "file": "frames/f19.webp"}, {"id": 20, "name": "Клыки", "file": "frames/f20.webp"}, {"id": 21, "name": "Бабочки", "file": "frames/f21.webp"}, {"id": 22, "name": "Галактика", "file": "frames/f22.webp"}, {"id": 23, "name": "Звёздная орбита", "file": "frames/f23.webp"}, {"id": 24, "name": "Планета", "file": "frames/f24.webp"}, {"id": 25, "name": "Комета", "file": "frames/f25.webp"}, {"id": 26, "name": "Сакура", "file": "frames/f26.webp"}, {"id": 27, "name": "Ветка с луной", "file": "frames/f27.webp"}, {"id": 28, "name": "Талисман", "file": "frames/f28.webp"}, {"id": 29, "name": "Лёд", "file": "frames/f29.webp"}, {"id": 30, "name": "Пламя", "file": "frames/f30.webp"}], "banners": [{"id": 1, "name": "Белые розы", "file": "banners/b01.webp", "ar": 13.68}, {"id": 2, "name": "Красный фонарь", "file": "banners/b02.webp", "ar": 13.3}, {"id": 3, "name": "Мотылёк", "file": "banners/b03.webp", "ar": 13.49}, {"id": 4, "name": "Лесное озеро", "file": "banners/b04.webp", "ar": 13.12}, {"id": 5, "name": "Ночное небо", "file": "banners/b05.webp", "ar": 13.12}, {"id": 6, "name": "Чёрные розы", "file": "banners/b06.webp", "ar": 13.12}, {"id": 7, "name": "Фиолетовая волна", "file": "banners/b07.webp", "ar": 13.49}, {"id": 8, "name": "Красная сакура", "file": "banners/b08.webp", "ar": 14.49}, {"id": 9, "name": "Светлячки", "file": "banners/b09.webp", "ar": 14.49}, {"id": 10, "name": "Розовая сакура", "file": "banners/b10.webp", "ar": 13.87}, {"id": 11, "name": "Пламя", "file": "banners/b11.webp", "ar": 14.71}, {"id": 12, "name": "Витраж", "file": "banners/b12.webp", "ar": 14.28}, {"id": 14, "name": "Паутина", "file": "banners/b14.webp", "ar": 13.87}, {"id": 15, "name": "Неоновые лучи", "file": "banners/b15.webp", "ar": 13.49}, {"id": 16, "name": "Бирюзовая сеть", "file": "banners/b16.webp", "ar": 13.68}, {"id": 17, "name": "Кровавая луна", "file": "banners/b17.webp", "ar": 13.04}, {"id": 18, "name": "Глаза", "file": "banners/b18.webp", "ar": 13.19}, {"id": 19, "name": "Сердце", "file": "banners/b19.webp", "ar": 13.69}, {"id": 20, "name": "Лунный замок", "file": "banners/b20.webp", "ar": 14.6}, {"id": 21, "name": "Вороны", "file": "banners/b21.webp", "ar": 15.87}, {"id": 22, "name": "Призрачная роза", "file": "banners/b22.webp", "ar": 16.34}, {"id": 23, "name": "Бабочки", "file": "banners/b23.webp", "ar": 16.34}, {"id": 24, "name": "Руки", "file": "banners/b24.webp", "ar": 15.42}, {"id": 25, "name": "Снежный барс", "file": "banners/b25.webp", "ar": 16.34}, {"id": 26, "name": "Алый взгляд", "file": "banners/b26.webp", "ar": 15.64}, {"id": 27, "name": "Белый волк", "file": "banners/b27.webp", "ar": 14.8}, {"id": 28, "name": "Когти", "file": "banners/b28.webp", "ar": 13.52}]};
+  const CATALOG = {"base": "https://cdn.jsdelivr.net/gh/XaviersDev/FunPayTools-Site@main/decor/", "frames": [{"id": 1, "name": "Красный неон", "file": "frames/f01.webp"}, {"id": 2, "name": "Голубой неон", "file": "frames/f02.webp"}, {"id": 3, "name": "Фиолетовый неон", "file": "frames/f03.webp"}, {"id": 4, "name": "Оранжевый неон", "file": "frames/f04.webp"}, {"id": 5, "name": "Неоновый градиент", "file": "frames/f05.webp"}, {"id": 6, "name": "Серебряная орбита", "file": "frames/f06.webp"}, {"id": 7, "name": "Солнечная вспышка", "file": "frames/f07.webp"}, {"id": 8, "name": "Нимб", "file": "frames/f08.webp"}, {"id": 9, "name": "Молния", "file": "frames/f09.webp"}, {"id": 10, "name": "Чёрные розы", "file": "frames/f10.webp"}, {"id": 11, "name": "Белые розы", "file": "frames/f11.webp"}, {"id": 12, "name": "Фиолетовые розы", "file": "frames/f12.webp"}, {"id": 13, "name": "Лисичка", "file": "frames/f13.webp"}, {"id": 14, "name": "Чёрная кошка", "file": "frames/f14.webp"}, {"id": 15, "name": "Белая кошка", "file": "frames/f15.webp"}, {"id": 16, "name": "Бирюзовый вихрь", "file": "frames/f16.webp"}, {"id": 17, "name": "Листва", "file": "frames/f17.webp"}, {"id": 18, "name": "Полумесяц", "file": "frames/f18.webp"}, {"id": 19, "name": "Крылья", "file": "frames/f19.webp"}, {"id": 20, "name": "Клыки", "file": "frames/f20.webp"}, {"id": 21, "name": "Бабочки", "file": "frames/f21.webp"}, {"id": 22, "name": "Галактика", "file": "frames/f22.webp"}, {"id": 23, "name": "Звёздная орбита", "file": "frames/f23.webp"}, {"id": 24, "name": "Планета", "file": "frames/f24.webp"}, {"id": 25, "name": "Комета", "file": "frames/f25.webp"}, {"id": 26, "name": "Сакура", "file": "frames/f26.webp"}, {"id": 27, "name": "Ветка с луной", "file": "frames/f27.webp"}, {"id": 28, "name": "Талисман", "file": "frames/f28.webp"}, {"id": 29, "name": "Лёд", "file": "frames/f29.webp"}, {"id": 30, "name": "Пламя", "file": "frames/f30.webp"}], "banners": [{"id": 1, "name": "Белые розы", "file": "banners/b01.webp", "ar": 13.68}, {"id": 2, "name": "Красный фонарь", "file": "banners/b02.webp", "ar": 13.3}, {"id": 3, "name": "Мотылёк", "file": "banners/b03.webp", "ar": 13.49}, {"id": 4, "name": "Лесное озеро", "file": "banners/b04.webp", "ar": 13.12}, {"id": 5, "name": "Ночное небо", "file": "banners/b05.webp", "ar": 13.12}, {"id": 6, "name": "Чёрные розы", "file": "banners/b06.webp", "ar": 13.12}, {"id": 7, "name": "Фиолетовая волна", "file": "banners/b07.webp", "ar": 13.49}, {"id": 8, "name": "Красная сакура", "file": "banners/b08.webp", "ar": 14.49}, {"id": 9, "name": "Светлячки", "file": "banners/b09.webp", "ar": 14.49}, {"id": 10, "name": "Розовая сакура", "file": "banners/b10.webp", "ar": 13.87}, {"id": 11, "name": "Пламя", "file": "banners/b11.webp", "ar": 14.71}, {"id": 12, "name": "Витраж", "file": "banners/b12.webp", "ar": 14.28}, {"id": 14, "name": "Паутина", "file": "banners/b14.webp", "ar": 13.87}, {"id": 15, "name": "Неоновые лучи", "file": "banners/b15.webp", "ar": 13.49}, {"id": 16, "name": "Бирюзовая сеть", "file": "banners/b16.webp", "ar": 13.68}, {"id": 17, "name": "Кровавая луна", "file": "banners/b17.webp", "ar": 13.04}, {"id": 18, "name": "Глаза", "file": "banners/b18.webp", "ar": 13.19}, {"id": 19, "name": "Сердце", "file": "banners/b19.webp", "ar": 13.69}, {"id": 20, "name": "Лунный замок", "file": "banners/b20.webp", "ar": 14.6}, {"id": 21, "name": "Вороны", "file": "banners/b21.webp", "ar": 15.87}, {"id": 22, "name": "Призрачная роза", "file": "banners/b22.webp", "ar": 16.34}, {"id": 23, "name": "Бабочки", "file": "banners/b23.webp", "ar": 16.34}, {"id": 24, "name": "Руки", "file": "banners/b24.webp", "ar": 15.42}, {"id": 25, "name": "Снежный барс", "file": "banners/b25.webp", "ar": 16.34}, {"id": 26, "name": "Алый взгляд", "file": "banners/b26.webp", "ar": 15.64}, {"id": 27, "name": "Белый волк", "file": "banners/b27.webp", "ar": 14.8}, {"id": 28, "name": "Когти", "file": "banners/b28.webp", "ar": 13.52}]};
   // геометрия кольца каждой рамки: [доля аватарки от размера картинки, сдвиг центра X, сдвиг центра Y]
   const RING = {1:[.682,.023,.059],2:[.674,.012,.055],3:[.682,.004,.059],4:[.682,.004,.059],5:[.682,.004,.059],6:[.728,-.004,.043],7:[.713,.027,.027],8:[.728,.016,.016],9:[.705,.004,.012],10:[.713,.012,.012],11:[.721,.008,.016],12:[.713,-.02,.004],13:[.658,.012,.031],14:[.674,.008,.031],15:[.674,0,.031],16:[.682,-.016,.008],17:[.713,-.004,.031],18:[.68,0,.03],19:[.585,0,-.053],20:[.658,-.008,.008],21:[.705,.004,0],22:[.666,.008,.012],23:[.682,.016,.035],24:[.705,-.027,.016],25:[.713,.027,-.055],26:[.713,.027,-.035],27:[.744,-.012,-.047],28:[.76,-.012,-.055],29:[.705,-.02,-.055],30:[.705,.02,-.051]};
   const CACHE_KEY = 'fptDecorCache';
   const LOCAL_KEY = 'fptDecorLocal';
   const ASSET_KEY = 'fptDA:';
   const CACHE_MS = 2 * 60 * 1000;
+  const CAT_KEY = 'fptDecorCat';
+  const CAT_MS = 30 * 60 * 1000;
   const byId = (list, id) => list.find((x) => x.id === Number(id));
   const frameUrl = (id) => { const f = byId(CATALOG.frames, id); return f ? CATALOG.base + f.file : ''; };
   const bannerUrl = (id) => { const b = byId(CATALOG.banners, id); return b ? CATALOG.base + b.file : ''; };
@@ -47,7 +49,10 @@
         data = res.data;
         try {
           const st = await chrome.storage.local.get('fptDAIndex');
-          const idx = (st.fptDAIndex || []).filter((x) => x !== file).concat(file).slice(-60);
+          const all = (st.fptDAIndex || []).filter((x) => x !== file).concat(file);
+          const idx = all.slice(-60);
+          const drop = all.slice(0, -60).map((f) => ASSET_KEY + f);
+          if (drop.length) await chrome.storage.local.remove(drop);
           await chrome.storage.local.set({ [k]: data, fptDAIndex: idx });
         } catch {}
       }
@@ -56,11 +61,74 @@
     try { assets[file] = URL.createObjectURL(await (await fetch(data)).blob()); } catch { assets[file] = data; }
   }
 
+  // Каталог из сети (decor/catalog.json на GitHub сайта): новые рамки, баннеры и коллекции появляются без обновления расширения.
+  // Встроенный список выше остаётся запасным, из сети только добавляется и уточняется.
+  const FILE_RX = /^(frames|banners)\/[a-z0-9_]+\.webp$/;
+  const inRange = (x, lo, hi) => typeof x === 'number' && isFinite(x) && x >= lo && x <= hi;
+  function cleanItem(x, kind) {
+    if (!x || !Number.isInteger(x.id) || x.id < 1 || x.id > 999) return null;
+    const file = String(x.file || '');
+    if (!FILE_RX.test(file) || !file.startsWith(kind + '/')) return null;
+    const it = { id: x.id, name: String(x.name || '').slice(0, 48) || ('№' + x.id), file };
+    if (kind === 'banners') { if (!inRange(x.ar, 3, 40)) return null; it.ar = x.ar; }
+    if (x.new) it.new = true;
+    if (x.sale === false) it.sale = false;
+    if (x.pack && /^[a-z0-9_-]{1,32}$/i.test(String(x.pack))) it.pack = String(x.pack);
+    return it;
+  }
+  function applyCatalog(c) {
+    if (!c || typeof c !== 'object') return false;
+    let changed = false;
+    const upsert = (list, it) => {
+      const i = list.findIndex((y) => y.id === it.id);
+      if (i < 0) { list.push(it); changed = true; }
+      else if (JSON.stringify(list[i]) !== JSON.stringify(it)) { list[i] = it; changed = true; }
+    };
+    (Array.isArray(c.frames) ? c.frames : []).forEach((x) => {
+      const it = cleanItem(x, 'frames');
+      if (!it) return;
+      const g = x.ring;
+      if (Array.isArray(g) && g.length === 3 && inRange(g[0], 0.3, 1) && inRange(g[1], -0.25, 0.25) && inRange(g[2], -0.25, 0.25)) {
+        if (String(RING[it.id]) !== String(g)) { RING[it.id] = g.slice(); changed = true; }
+      } else if (!RING[it.id]) return;            // без геометрии кольца новую рамку не показываем: аватарка встанет криво
+      upsert(CATALOG.frames, it);
+    });
+    (Array.isArray(c.banners) ? c.banners : []).forEach((x) => { const it = cleanItem(x, 'banners'); if (it) upsert(CATALOG.banners, it); });
+    if (Array.isArray(c.packs)) {
+      const packs = c.packs.filter((k) => k && /^[a-z0-9_-]{1,32}$/i.test(String(k.id))).map((k) => {
+        const o = { id: String(k.id), name: String(k.name || k.id).slice(0, 60) };
+        if (k.until && !isNaN(Date.parse(k.until))) o.until = String(k.until);
+        if (k.note) o.note = String(k.note).slice(0, 200);
+        return o;
+      });
+      if (JSON.stringify(packs) !== JSON.stringify(CATALOG.packs || [])) { CATALOG.packs = packs; changed = true; }
+    }
+    return changed;
+  }
+  async function loadCatalog(force) {
+    let st = {};
+    try { st = await chrome.storage.local.get(CAT_KEY); } catch {}
+    const cache = st[CAT_KEY] || {};
+    if (cache.data && applyCatalog(cache.data)) { scan(); fireCatalog(); }
+    if (!force && cache.t && Date.now() - cache.t < CAT_MS) return;
+    const res = await new Promise((r) => { try { chrome.runtime.sendMessage({ action: 'fetchDecorCatalog' }, r); } catch { r(null); } });
+    if (!res || !res.success || !res.data) return;
+    try { await chrome.storage.local.set({ [CAT_KEY]: { t: Date.now(), data: res.data } }); } catch {}
+    if (applyCatalog(res.data)) { scan(); fireCatalog(); }
+  }
+  function fireCatalog() { try { window.dispatchEvent(new CustomEvent('fpt-decor-catalog')); } catch {} }
+
   function app() { try { const d = JSON.parse(document.body.dataset.appData || '{}'); return Array.isArray(d) ? d[0] : d; } catch { return {}; } }
   function entry(id) {
     id = String(id);
     if (local && local.id === id && Date.now() - local.t < 15 * 60 * 1000) return local;
     return map[id] || null;
+  }
+  function decoratedIds() {
+    const out = new Set();
+    for (const id of Object.keys(map || {})) if (active(id)) out.add(id);
+    if (local && active(local.id)) out.add(String(local.id));
+    return out;
   }
   function active(id) {
     const d = entry(id);
@@ -498,12 +566,65 @@
     putAt(p, host, free, r.left + r.width / 2 + rad * 0.7071, r.top + r.height / 2 + rad * 0.7071);
   }
 
+  // строки с украшением рядом с экраном (с запасом), только их и пересчитываем
+  const nearRows = new Set();
+  const seenRows = new WeakSet();
+  const rowIO = new IntersectionObserver((entries) => {
+    let added = false;
+    for (const e of entries) {
+      if (e.isIntersecting) { if (!nearRows.has(e.target)) { nearRows.add(e.target); added = true; } }
+      else nearRows.delete(e.target);
+    }
+    if (added) later(0);
+  }, { rootMargin: '900px 0px' });
+
+  const tcItems = document.getElementsByClassName('tc-item');
+  const avatarEls = document.getElementsByClassName('avatar-photo');
+  const userLinkPhotos = document.getElementsByClassName('user-link-photo');
+  const rowUser = new WeakMap();
+  const avatarInRow = new WeakMap();
+  const chatPromos = document.getElementsByClassName('chat-promo');
+
+  // кто продавец в каждой строке: один проход по странице вместо 3000 поисков по строкам
+  let indexedLen = -1, indexedFirst = null;
+  function indexRows() {
+    if (tcItems.length === indexedLen && tcItems[0] === indexedFirst) return;
+    indexedLen = tcItems.length; indexedFirst = tcItems[0] || null;
+    for (const el of document.querySelectorAll('a.tc-item .tc-user [data-href]')) {
+      const row = el.closest('a.tc-item');
+      if (row && !rowUser.has(row)) rowUser.set(row, idFromHref(el.getAttribute('data-href')) || '');
+    }
+    for (const av of document.querySelectorAll('.tc-item .avatar-photo')) avatarInRow.set(av, true);
+  }
+
   function scan() {
+    for (const r of nearRows) if (!r.isConnected) nearRows.delete(r);
     injectStyles();
     for (const [box, f] of frames) if (!box.isConnected) { f.img.remove(); if (f.glow) f.glow.remove(); if (f.edit) f.edit.remove(); frames.delete(box); }
     for (const box of hidden) if (!box.isConnected) hidden.delete(box);
     for (const [av, g] of bigs) if (!av.isConnected) { g.el.remove(); bigs.delete(av); }
-    document.querySelectorAll('a.tc-item').forEach((row) => {
+    // на странице раздела бывает 3000+ строк: трогаем только строки пользователей с украшениями
+    // и те, где украшение уже было (чтобы снять его)
+    const deco = decoratedIds();
+    // живые коллекции по классу браузер не пересобирает обходом всей страницы, в отличие от querySelectorAll
+    const rows = new Set();
+    if (deco.size) indexRows();
+    for (const row of tcItems) {
+      if (row.tagName !== 'A') continue;
+      if (row.classList.contains('fpt-big-ava') || row.hasAttribute('data-fpt-banner')) { rows.add(row); continue; }
+      if (!deco.size) continue;
+      let id = rowUser.get(row);
+      if (id === undefined) {
+        const el = row.querySelector('.tc-user [data-href]');
+        id = el ? (idFromHref(el.getAttribute('data-href')) || '') : '';
+        rowUser.set(row, id);
+      }
+      if (id && deco.has(id)) rows.add(row);
+    }
+    rows.forEach((row) => {
+      // строки далеко от экрана не меряем: их дорисуем, когда до них долистают
+      if (!seenRows.has(row)) { seenRows.add(row); rowIO.observe(row); }
+      if (!nearRows.has(row)) return;
       const av = row.querySelector('.tc-user .avatar-photo, .tc-user [data-href*="/users/"]');
       const id = av && userIdOf(av);
       const d = id && active(id);
@@ -513,7 +634,21 @@
       bigAvatar(row, big);
       placeBanner(row, d && d.b ? d.b : 0);
     });
-    document.querySelectorAll('.avatar-photo, .user-link-photo').forEach((box) => {
+    const boxes = new Set(frames.keys());
+    if (deco.size) {
+      // аватарки вне таблиц (чат, профиль, шапка) плюс аватарки только в строках с украшением
+      for (const box of avatarEls) {
+        let inTable = avatarInRow.get(box);
+        if (inTable === undefined) { inTable = !!box.closest('.tc-item'); avatarInRow.set(box, inTable); }
+        if (!inTable) boxes.add(box);
+      }
+      for (const box of userLinkPhotos) boxes.add(box);
+      rows.forEach((row) => { if (!nearRows.has(row)) return; const av = row.querySelector('.tc-user .avatar-photo'); if (av) boxes.add(av); });
+    }
+    boxes.forEach((box) => {
+      if (!box.isConnected) return;
+      const inRow = box.closest('a.tc-item');
+      if (inRow && !nearRows.has(inRow)) return;
       const id = userIdOf(box);
       const d = id && active(id);
       if (d && d.f) placeFrame(box, d.f);
@@ -524,7 +659,7 @@
       }
     });
     ownAvatar();
-    document.querySelectorAll('.chat-promo').forEach((box) => {
+    Array.prototype.forEach.call(chatPromos, (box) => {
       const a = box.querySelector('.chat-promo-user a[href*="/users/"], .chat-promo-user [data-href*="/users/"]');
       const id = a && idFromHref(a.getAttribute('href') || a.getAttribute('data-href'));
       const d = id && active(id);
@@ -569,14 +704,25 @@
     if (real) later(120);
   });
   function start() {
+    loadCatalog(false);
     load(false);
     obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true });
     document.addEventListener('input', () => { later(80); setTimeout(() => later(0), 400); }, true);
-    // масштаб и размер окна: пересчёт в тот же кадр, чтобы рамка не съезжала
-    addEventListener('resize', now);
-    if (window.visualViewport) visualViewport.addEventListener('resize', now);
+    // масштаб и размер окна: один пересчёт, когда Ctrl+колесо отпустили. Пересчёт на каждый шаг
+    // масштаба на странице с тысячами строк заставлял браузер перекладывать всю страницу и лагал
+    let rz = null;
+    const onResize = () => { clearTimeout(rz); rz = setTimeout(now, 160); };
+    addEventListener('resize', onResize);
+    if (window.visualViewport) visualViewport.addEventListener('resize', onResize);
     addEventListener('load', () => later(50));
-    document.addEventListener('load', (e) => { if (e.target && e.target.tagName === 'IMG' && !e.target.classList.contains('fpt-frame')) later(120); }, true);
+    document.addEventListener('load', (e) => {
+      const el = e.target;
+      if (!el || el.tagName !== 'IMG' || el.classList.contains('fpt-frame')) return;
+      // картинки в обычных строках раздела (их тысячи) пересчёт не требуют
+      const row = el.closest('a.tc-item');
+      if (row && !row.classList.contains('fpt-big-ava') && !row.dataset.fptBanner) return;
+      later(120);
+    }, true);
     // скрытые блоки (свёрнутый чат и т.п.) проверяем по клику и изредка по таймеру, только если такие есть
     document.addEventListener('click', () => { setTimeout(() => later(0), 120); setTimeout(() => later(0), 600); }, true);
     setInterval(() => {
@@ -585,5 +731,16 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 
-  window.fptDecor = { catalog: CATALOG, ring: RING, frameUrl, bannerUrl, reload: () => load(true), get: (id) => entry(id), active, setLocal };
+  // для витрины: та же картинка из хранилища расширения (с запасными источниками), а не прямая ссылка
+  async function assetUrl(url) {
+    const file = String(url || '').startsWith(CATALOG.base) ? url.slice(CATALOG.base.length) : '';
+    if (!file) return url;
+    if (!assets[file]) {
+      const pre = window.__fptDA && window.__fptDA[file];
+      if (pre) assets[file] = pre;
+      else await (loading[file] || (loading[file] = loadAsset(file).then(() => later(0))));
+    }
+    return assets[file] || url;
+  }
+  window.fptDecor = { catalog: CATALOG, ring: RING, frameUrl, bannerUrl, assetUrl, reload: () => load(true), reloadCatalog: () => loadCatalog(true), get: (id) => entry(id), active, setLocal };
 })();

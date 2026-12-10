@@ -229,7 +229,7 @@ async function telegramNotifyNewMessages(chats) {
     }
 }
 
-async function telegramNotifyNewOrders(orders) {
+async function telegramNotifyNewOrders(orders, { fromEvents = false } = {}) {
     const cfg = await tgGet();
     if (!cfg.enabled || !cfg.notifyOrders || !cfg.token || !cfg.chatId) return;
 
@@ -243,7 +243,8 @@ async function telegramNotifyNewOrders(orders) {
     const { [key]: processedArr } = await chrome.storage.local.get(key);
     const { [seededKey]: seeded } = await chrome.storage.local.get(seededKey);
     const processed = new Set(processedArr || []);
-    const firstRun = !seeded;
+    // из ленты событий приходят только новые заказы: их отправляем и при первом запуске
+    const firstRun = !seeded && !fromEvents;
 
     let changed = false;
     for (const o of list) {
@@ -375,5 +376,6 @@ export {
     telegramValidateAndResolve,
     telegramNotifyNewMessages,
     telegramNotifyNewOrders,
-    tgSendMessage
+    tgSendMessage,
+    tgGet
 };

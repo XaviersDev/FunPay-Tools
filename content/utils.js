@@ -483,7 +483,13 @@ function fptResolveBg() {
         'main', '#content', '.container'
     ];
     const candidates = [];
-    for (const s of sel) { const el = document.querySelector(s); if (el) candidates.push(el); }
+    // getElementsBy* не обходят всю страницу, когда элемента нет (на разделе с тысячами лотов это заметно)
+    for (const s of sel) {
+        const el = s[0] === '.' ? document.getElementsByClassName(s.slice(1))[0]
+            : s[0] === '#' ? document.getElementById(s.slice(1))
+            : document.getElementsByTagName(s)[0];
+        if (el) candidates.push(el);
+    }
     candidates.push(document.body, document.documentElement);
 
     for (const start of candidates) {
@@ -547,23 +553,38 @@ function fptComputePalette() {
     };
 }
 
+function fptThemeSection() {
+    const parts = location.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'en' || parts[0] === 'uk') parts.shift();
+    return parts[0] || 'home';
+}
+
 // Выставляет CSS-переменные --fpt-* на :root.
 function fptApplyThemeVars() {
     try {
         const p = fptComputePalette();
-        const r = document.documentElement.style;
-        r.setProperty('--fpt-bg',         p.bg);
-        r.setProperty('--fpt-surface',    p.surface);
-        r.setProperty('--fpt-surface-2',  p.surface2);
-        r.setProperty('--fpt-border',     p.border);
-        r.setProperty('--fpt-hover',      p.hover);
-        r.setProperty('--fpt-text',       p.text);
-        r.setProperty('--fpt-text-muted', p.textMuted);
-        r.setProperty('--fpt-accent',     p.accent);
-        r.setProperty('--fpt-accent-soft',p.accentSoft);
-        r.setProperty('--fpt-shadow',     p.shadow);
-        document.documentElement.classList.toggle('fpt-theme-dark', p.dark);
-        document.documentElement.classList.toggle('fpt-theme-light', !p.dark);
+        const root = document.documentElement;
+        const r = root.style;
+        const vars = {
+            '--fpt-bg': p.bg, '--fpt-surface': p.surface, '--fpt-surface-2': p.surface2,
+            '--fpt-border': p.border, '--fpt-hover': p.hover, '--fpt-text': p.text,
+            '--fpt-text-muted': p.textMuted, '--fpt-accent': p.accent,
+            '--fpt-accent-soft': p.accentSoft, '--fpt-shadow': p.shadow,
+        };
+        // меняем только то, что поменялось: каждая запись в стиль <html> пересчитывает всю страницу
+        for (const k in vars) if (r.getPropertyValue(k) !== vars[k]) r.setProperty(k, vars[k]);
+        if (root.classList.contains('fpt-theme-dark') !== p.dark) root.classList.toggle('fpt-theme-dark', p.dark);
+        if (root.classList.contains('fpt-theme-light') === p.dark) root.classList.toggle('fpt-theme-light', !p.dark);
+        // палитру после полной загрузки запоминаем для раздела сайта: на следующей странице
+        // theme_flash_fix.js ставит её сразу, и шапка с окнами не перекрашиваются на ходу
+        if (document.readyState === 'complete') {
+            try {
+                const all = JSON.parse(localStorage.getItem('fpt_theme_vars_v3') || '{}') || {};
+                const key = fptThemeSection();
+                const v = { on: root.classList.contains('fpt-custom-theme-on'), dark: p.dark, vars };
+                if (JSON.stringify(all[key]) !== JSON.stringify(v)) { all[key] = v; localStorage.setItem('fpt_theme_vars_v3', JSON.stringify(all)); }
+            } catch (_) {}
+        }
     } catch (e) { /* noop */ }
 }
 
@@ -572,7 +593,10 @@ let __fptThemeInited = false;
 function fptInitThemeEngine() {
     if (__fptThemeInited) return;
     __fptThemeInited = true;
-    fptApplyThemeVars();
+    // палитра уже стоит с первого кадра (из прошлого захода): пересчитываем только после загрузки,
+    // иначе на середине загрузки она выходит другой и страница перекрашивается дважды
+    const preset = document.documentElement.style.getPropertyValue('--fpt-bg');
+    if (!preset || document.readyState === 'complete') fptApplyThemeVars();
     // повтор после полной загрузки (на случай если фон применяется позже)
     if (document.readyState !== 'complete') {
         window.addEventListener('load', fptApplyThemeVars, { once: true });

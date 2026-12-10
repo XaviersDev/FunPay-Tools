@@ -1,16 +1,55 @@
 // background/background.js - FunPay Tools 2.8
 
+import './fpt_client_header.js'; // заголовок FunPay-Client для всех запросов к funpay.com
 import './sales_db.js'; // FP Tools: IndexedDB-хранилище заказов (self.FPTSalesDB)
 import './purchases_db.js'; // FP Tools: IndexedDB-хранилище покупок (self.FPTPurchasesDB)
 import './finance_db.js'; // FP Tools: IndexedDB-хранилище финансов (self.FPTFinanceDB)
+import './remote_icon.js'; // FP Tools: иконка расширения из репозитория FunPay-Tools
+import './favorites.js'; // FP Tools: избранные лоты других продавцов и проверка их статуса
 import { fetchAIResponse, fetchAILotGeneration, fetchAITranslation, fetchAIImageGeneration } from './ai.js';
-import { BUMP_ALARM_NAME, startAutoBump, stopAutoBump, runScheduledBump, runBumpCycle } from './autobump.js';
+import { BUMP_ALARM_NAME, startAutoBump, stopAutoBump, runScheduledBump, runBumpCycle, restoreBumpAlarm } from './autobump.js';
 import { runAutoResponderCycle, resetAutoResponderState } from './autoresponder.js';
-import { getOrders as apiGetOrders, orderStatusForStats } from './funpay_api.js';
+import { getOrders as apiGetOrders, orderStatusForStats, getAccount as apiGetAccount, accountBalanceText } from './funpay_api.js';
 import { startEngine, stopEngine, onHeartbeat, onKeepalivePing, ENGINE_HEARTBEAT_ALARM } from './fpt_engine.js';
+import { getFpAuth } from './fp_auth.js';
+import { getChatBookmarks, eventsAvailable } from './chat_runner.js';
+import { onOrderEvents, eventsFeedActive } from './events_feed.js';
+import { handleOrderEvents } from './autoresponder.js';
+import { orderTitle as apiOrderTitle } from './funpay_api.js';
+
+// Лента событий: автоответы на заказы и автовыдача, уведомления о новых заказах в Telegram
+onOrderEvents(handleOrderEvents);
+onOrderEvents(async (uid, events) => {
+    const paid = events.filter((e) => e.type === 'order.paid' && e.order.role === 'seller');
+    if (!paid.length) return;
+    const cfg = await tgGet();
+    if (!cfg.enabled || !cfg.notifyOrders || !cfg.token || !cfg.chatId) return;
+    const map = await apiGetOrders(paid.map((e) => e.order.order_uid));
+    const sign = { RUB: '₽', USD: '$', EUR: '€' };
+    const orders = [...map.values()].filter((o) => o.role === 'seller').map((o) => ({
+        id: o.order_uid,
+        title: apiOrderTitle(o),
+        buyer: (o.buyer && o.buyer.name) || '',
+        price: `${o.amount} ${sign[o.currency] || o.currency || ''}`.trim(),
+        link: `https://funpay.com/orders/${o.order_uid}/`,
+    }));
+    if (orders.length) await telegramNotifyNewOrders(orders, { fromEvents: true });
+});
+
+// Базы заказов (продажи, покупки, финансы) свои у каждого аккаунта: *_db.js спрашивают,
+// какой аккаунт сейчас, и чья старая общая база (по заказам из неё через официальный API).
+let _ordersDbUser = null;
+self.fptCurrentUserId = async () => {
+    try { const a = await getFpAuth(); if (a.userId) _ordersDbUser = String(a.userId); } catch (_) {}
+    return _ordersDbUser;
+};
+self.fptOwnsOrders = async (ids) => {
+    try { const m = await apiGetOrders(ids, { include: [], fresh: true }); return m.size > 0; }
+    catch (_) { return null; }
+};
 import {
     TELEGRAM_ALARM, telegramInit, telegramSyncAlarm, telegramPollOnce,
-    telegramValidateAndResolve, telegramNotifyNewMessages, telegramNotifyNewOrders, tgSendMessage
+    telegramValidateAndResolve, telegramNotifyNewMessages, telegramNotifyNewOrders, tgSendMessage, tgGet
 } from './telegram.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -45,7 +84,7 @@ const _imgSendInFlight = new Map();
 const _imgSendDone = new Map();
 const DISCORD_LOG_ALARM_NAME = 'fpToolsDiscordCheck';
 const AUTO_RESPONDER_ALARM_NAME = 'fpToolsAutoResponder';
-let lastDiscordChatTag = null;
+let lastDiscordChatTag = null;   // версия списка чатов, уже разобранная Discord-циклом
 const IMPORT_PROCESS_KEY = 'fpToolsLotImportProcess';
 const RETRY_LIMIT = 5;
 const RETRY_DELAY = 5000; // 5 секунд
@@ -55,30 +94,89 @@ const RETRY_DELAY = 5000; // 5 секунд
 // нагрузку. Эти флаги не дают запуститься второму циклу.
 let _salesCycleRunning = false;
 let _purchasesCycleRunning = false;
+// "Обновить данные" стирает базу и собирает заново. Если в этот момент уже шёл сбор (например,
+// автоматический при открытии статистики), он продолжал со своего места уже в пустую базу, и
+// получалась только часть истории. Теперь сброс сначала останавливает идущий сбор.
+let _salesAbort = false;
+let _purchasesAbort = false;
+async function stopCycle(isRunning, setAbort) {
+    setAbort(true);
+    const t0 = Date.now();
+    while (isRunning() && Date.now() - t0 < 60000) await new Promise(r => setTimeout(r, 200));
+    setAbort(false);
+}
 let _financeCycleRunning = false;
 
-// fetch с мягким ретраем на серверные ошибки FunPay (502/503/504/429). Когда у FunPay
-// «лежит» бэкенд (а это бывает — в чате жалуются, что сайт падает), один и тот же
-// запрос через секунду часто проходит. Это НЕ замедляет обычную работу: ретрай
-// включается только при ошибке сервера.
-async function fptFetchResilient(url, options, { retries = 3, baseDelay = 700 } = {}) {
+// fetch с повтором при сбоях FunPay: растущая пауза от 5 с со случайным разбросом.
+// GET повторяется при 429 и 5xx. POST повторяется только после 429: такой запрос не выполнялся,
+// а после 5xx и обрыва связи POST (например, создание лота) мог выполниться, и повтор дал бы дубль.
+async function fptFetchResilient(url, options, { retries = 2, baseDelay = 5000 } = {}) {
+    const isGet = !options || !options.method || String(options.method).toUpperCase() === 'GET';
     let lastErr;
     for (let attempt = 0; attempt <= retries; attempt++) {
         try {
             const res = await fetch(url, options);
-            if (res.status === 429 || res.status >= 500) {
+            if (res.status === 429 || (isGet && res.status >= 500)) {
                 lastErr = new Error(`HTTP ${res.status}`);
+                if (!isGet && attempt === retries) return res;
             } else {
                 return res;
             }
         } catch (e) {
-            lastErr = e; // network error / Failed to fetch
+            lastErr = e;
+            if (!isGet) throw e;
         }
         if (attempt < retries) {
-            await new Promise(r => setTimeout(r, baseDelay * Math.pow(2, attempt) + Math.random() * 300));
+            const d = baseDelay * Math.pow(2, attempt);
+            await new Promise(r => setTimeout(r, d + Math.random() * d * 0.25));
         }
     }
     throw lastErr || new Error('fptFetchResilient: исчерпаны попытки');
+}
+
+// Создание лотов подряд (клонирование, копирование нескольких лотов) идёт с той же паузой, что импорт
+let _lastOfferCreateAt = 0;
+async function offerCreateGap() {
+    const wait = _lastOfferCreateAt + IMPORT_GAP_MS - Date.now();
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    _lastOfferCreateAt = Date.now();
+}
+
+// Темп запросов при сборе истории (продажи, покупки, финансы). Без пауз FunPay на ~20-й
+// странице начинает отвечать 429, и сбор у продавцов с тысячами заказов обрывался.
+// Первые 4 запроса сразу, дальше 1 запрос в 2 секунды. На 429 общий перерыв
+// 5, 10, 15... до 30 секунд, и тот же запрос повторяется, а не бросается.
+const _fptPace = { tokens: 4, at: Date.now(), until: 0, strikes: 0 };
+async function fptPacedFetch(url, options, tries = 8) {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    let lastErr = null;
+    for (let i = 0; i < tries; i++) {
+        let left = _fptPace.until - Date.now();
+        while (left > 0) { await wait(left); left = _fptPace.until - Date.now(); }
+        const now = Date.now();
+        _fptPace.tokens = Math.min(4, _fptPace.tokens + (now - _fptPace.at) / 2000);
+        _fptPace.at = now;
+        if (_fptPace.tokens < 1) {
+            await wait(Math.ceil((1 - _fptPace.tokens) * 2000));
+            _fptPace.tokens = 1;
+            _fptPace.at = Date.now();
+        }
+        _fptPace.tokens -= 1;
+        let res;
+        try { res = await fetch(url, options); }
+        catch (e) { lastErr = e; await wait(2000 * (i + 1)); continue; }
+        if (res.status === 429) {
+            _fptPace.strikes++;
+            const pause = Math.min(30000, 5000 * _fptPace.strikes);
+            _fptPace.until = Math.max(_fptPace.until, Date.now() + pause);
+            console.log(`FP Tools: FunPay просит притормозить (429), пауза ${pause / 1000} с.`);
+            lastErr = new Error('HTTP 429');
+            continue;
+        }
+        _fptPace.strikes = 0;
+        return res;
+    }
+    throw lastErr || new Error('FunPay не ответил');
 }
 
 // --- СБОР СТАТИСТИКИ ПРОДАЖ (IndexedDB) ---
@@ -132,19 +230,21 @@ async function runSalesUpdateCycle() {
         let firstOrderId = await FPTSalesDB.getMeta('firstOrderId');
         let lastOrderId = await FPTSalesDB.getMeta('lastOrderId');
 
+        // Каждая страница: AJAX-POST, как кнопка "Показать ещё" на самом FunPay, с явно пустым фильтром.
         const fetchAndParseSales = async (continueToken = null) => {
             const url = 'https://funpay.com/orders/trade';
-            const body = continueToken ? new URLSearchParams({ 'continue': continueToken }) : null;
+            const params = { id: '', buyer: '', state: '', game: '' };
+            if (continueToken) params['continue'] = continueToken;
             const options = {
                 method: 'POST',
                 credentials: 'include',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-                body: body
+                headers: { 'Accept': '*/*', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+                body: new URLSearchParams(params)
             };
             // 428-aware: если FunPay всё же вернул 428 (устаревшая seal) — обновляем её и повторяем.
             let response;
             for (let attempt = 0; attempt < 5; attempt++) {
-                response = await fetch(url, options);
+                response = await fptPacedFetch(url, options);
                 if (response.status === 428) {
                     try { await refreshGoldenSealOnce(); } catch (_) {}
                     await new Promise(r => setTimeout(r, 300));
@@ -175,7 +275,9 @@ async function runSalesUpdateCycle() {
             let continueToken = null;
             let newOrdersFoundInCycle = true;
             while (newOrdersFoundInCycle) {
+                if (_salesAbort) break;
                 const { nextOrderId, orders } = await fetchAndParseSales(continueToken);
+                if (_salesAbort) break;
                 if (!orders || orders.length === 0) break;
 
                 const knownOrderIndex = orders.findIndex(o => o.orderId === firstOrderId);
@@ -211,6 +313,7 @@ async function runSalesUpdateCycle() {
                 await commitMeta(firstOrderId, lastOrderId);
                 console.log(`FP Tools: Инициализация статистики с ${orders.length} заказами.`);
                 continueToken = nextOrderId;
+                if (!nextOrderId) await FPTSalesDB.setMeta('historyComplete', true);
             } else {
                 continueToken = null;
             }
@@ -221,9 +324,12 @@ async function runSalesUpdateCycle() {
         const _knownIds = new Set(Object.keys(await FPTSalesDB.getAllAsMap()));
 
         while (continueToken) {
+            if (_salesAbort) { console.log("FP Tools: сбор продаж остановлен для пересборки."); break; }
             const { nextOrderId, orders } = await fetchAndParseSales(continueToken);
+            if (_salesAbort) break;
             if (!orders || orders.length === 0) {
                 console.log("FP Tools: Достигнут конец истории заказов.");
+                await FPTSalesDB.setMeta('historyComplete', true);
                 break;
             }
 
@@ -252,6 +358,7 @@ async function runSalesUpdateCycle() {
                 }
             }
 
+            if (!nextOrderId) await FPTSalesDB.setMeta('historyComplete', true);
             if (!nextOrderId || nextOrderId === continueToken || _seenTokens.has(nextOrderId)) {
                 console.log("FP Tools: continue-токен не меняется/повторяется - конец пагинации.");
                 break;
@@ -262,13 +369,14 @@ async function runSalesUpdateCycle() {
             continueToken = nextOrderId;
         }
 
-        await refreshOpenOrderStatuses(FPTSalesDB, 'Продажи');
+        if (!_salesAbort) await refreshOpenOrderStatuses(FPTSalesDB, 'Продажи');
     } catch (e) {
         console.error(`FP Tools: Ошибка в цикле сбора статистики: ${e.message}`);
     } finally {
         _salesCycleRunning = false;
         console.log("FP Tools: Сбор статистики продаж завершен.");
-        await chrome.storage.local.set({
+        // остановленный ради пересборки сбор не объявляет себя законченным: сразу начнётся новый
+        if (!_salesAbort) await chrome.storage.local.set({
             fpToolsSalesLastUpdate: Date.now(),
             fpToolsSalesCollecting: false
         });
@@ -303,7 +411,7 @@ async function runFinanceUpdateCycle() {
             };
             let response;
             for (let attempt = 0; attempt < 5; attempt++) {
-                response = await fetch(url, options);
+                response = await fptPacedFetch(url, options);
                 if (response.status === 428) {
                     try { await refreshGoldenSealOnce(); } catch (_) {}
                     await new Promise(r => setTimeout(r, 300));
@@ -408,18 +516,20 @@ async function runPurchasesUpdateCycle() {
         let firstOrderId = await FPTPurchasesDB.getMeta('firstOrderId');
         let lastOrderId = await FPTPurchasesDB.getMeta('lastOrderId');
 
+        // так же, как у продаж: AJAX-POST с явно пустым фильтром на каждой странице
         const fetchAndParseSales = async (continueToken = null) => {
             const url = 'https://funpay.com/orders/';
-            const body = continueToken ? new URLSearchParams({ 'continue': continueToken }) : null;
+            const params = { id: '', seller: '', state: '', game: '' };
+            if (continueToken) params['continue'] = continueToken;
             const options = {
                 method: 'POST',
                 credentials: 'include',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-                body: body
+                headers: { 'Accept': '*/*', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+                body: new URLSearchParams(params)
             };
             let response;
             for (let attempt = 0; attempt < 5; attempt++) {
-                response = await fetch(url, options);
+                response = await fptPacedFetch(url, options);
                 if (response.status === 428) {
                     try { await refreshGoldenSealOnce(); } catch (_) {}
                     await new Promise(r => setTimeout(r, 300));
@@ -450,7 +560,9 @@ async function runPurchasesUpdateCycle() {
             let continueToken = null;
             let newOrdersFoundInCycle = true;
             while (newOrdersFoundInCycle) {
+                if (_purchasesAbort) break;
                 const { nextOrderId, orders } = await fetchAndParseSales(continueToken);
+                if (_purchasesAbort) break;
                 if (!orders || orders.length === 0) break;
 
                 const knownOrderIndex = orders.findIndex(o => o.orderId === firstOrderId);
@@ -496,7 +608,9 @@ async function runPurchasesUpdateCycle() {
         const _knownIds = new Set(Object.keys(await FPTPurchasesDB.getAllAsMap()));
 
         while (continueToken) {
+            if (_purchasesAbort) { console.log("FP Tools: сбор покупок остановлен для пересборки."); break; }
             const { nextOrderId, orders } = await fetchAndParseSales(continueToken);
+            if (_purchasesAbort) break;
             if (!orders || orders.length === 0) {
                 console.log("FP Tools: Достигнут конец истории заказов.");
                 break;
@@ -537,13 +651,13 @@ async function runPurchasesUpdateCycle() {
             continueToken = nextOrderId;
         }
 
-        await refreshOpenOrderStatuses(FPTPurchasesDB, 'Покупки');
+        if (!_purchasesAbort) await refreshOpenOrderStatuses(FPTPurchasesDB, 'Покупки');
     } catch (e) {
         console.error(`FP Tools: Ошибка в цикле сбора статистики: ${e.message}`);
     } finally {
         _purchasesCycleRunning = false;
         console.log("FP Tools: Сбор статистики покупок завершен.");
-        await chrome.storage.local.set({
+        if (!_purchasesAbort) await chrome.storage.local.set({
             fpToolsPurchasesLastUpdate: Date.now(),
             fpToolsPurchasesCollecting: false
         });
@@ -558,15 +672,9 @@ async function runPurchasesUpdateCycle() {
 // 3.0: Upload an image to FunPay and send it to a chat via the runner - all in background.
 // Ported from FP Tools (Account.upload_image + Account.send_image).
 async function fetchFreshCsrf() {
-    const response = await fetch('https://funpay.com/', { credentials: 'include' });
-    if (!response.ok) throw new Error(`csrf fetch: HTTP ${response.status}`);
-    const text = await response.text();
-    const m = text.match(/<body[^>]*data-app-data="([^"]+)"/);
-    if (!m) throw new Error('csrf: data-app-data not found');
-    const appData = JSON.parse(m[1].replace(/&quot;/g, '"'));
-    const u = Array.isArray(appData) ? appData[0] : appData;
-    if (!u || !u['csrf-token']) throw new Error('csrf: token missing');
-    return { csrf_token: u['csrf-token'], userId: u.userId, username: u.userName };
+    const a = await getFpAuth({ fresh: true });
+    if (!a.csrf_token) throw new Error('csrf: нет данных аккаунта');
+    return { csrf_token: a.csrf_token, userId: a.userId, username: a.username };
 }
 
 const GOLDEN_SEAL_ERROR = 'Сессия FunPay устарела (golden_seal). Обновите страницу funpay.com или перезайдите в аккаунт и повторите.';
@@ -619,7 +727,9 @@ async function fptFetchWithSeal(url, options = {}) {
 
     let response = await fetch(url, opts);
 
-    if (!response.ok && !seal.valid) {
+    // повтор только когда сервер отказал в доступе (400/401/403): запрос не выполнялся.
+    // После 5xx и обрыва POST мог выполниться, и повтор прислал бы дубль.
+    if (!seal.valid && [400, 401, 403].includes(response.status)) {
         await refreshGoldenSealOnce();
         response = await fetch(url, opts);
     }
@@ -632,7 +742,9 @@ async function sendChatImageInBackground(chatId, dataUrl, chatName) {
 
     await ensureOffscreenDocument();
 
+    let stage = 'upload';
     async function attempt(force) {
+        stage = 'upload';
         const auth = await getAuthDetailsForBackground(force);
         if (!auth.golden_key || !auth.csrf_token) {
             throw new Error('Нет авторизации для отправки изображения.');
@@ -664,10 +776,11 @@ async function sendChatImageInBackground(chatId, dataUrl, chatName) {
 
         const request = { action: 'chat_message', data: { node: chatId, last_message: -1, content: '', image_id: fileId } };
         const payload = {
-            objects: JSON.stringify([{ type: 'chat_node', id: chatId, tag: '00000000', data: { node: chatId, last_message: -1, content: '' } }]),
+            objects: '[]',
             request: JSON.stringify(request),
             csrf_token: auth.csrf_token
         };
+        stage = 'send';
         const sendRes = await fetchWithTimeout('https://funpay.com/runner/', {
             method: 'POST',
             credentials: 'include',
@@ -675,8 +788,11 @@ async function sendChatImageInBackground(chatId, dataUrl, chatName) {
             body: new URLSearchParams(payload)
         }, 25000);
         if (sendRes.status === 400) return { retry: true, where: 'runner' };
+        // после 5xx картинка могла уйти: повторять нельзя, иначе покупатель получит две
+        if (sendRes.status >= 500) throw new Error(`FunPay ответил ${sendRes.status}. Проверьте чат: картинка могла уйти, повторно не отправляю`);
         if (!sendRes.ok) throw new Error(`Отправка изображения: HTTP ${sendRes.status}`);
         const sendJson = await sendRes.json().catch(() => null);
+        if (sendJson?.response?.url) throw new Error('Сессия FunPay недействительна, обновите страницу');
         const errMsg = sendJson?.error || sendJson?.response?.error;
         if (errMsg) {
             if (/csrf|обнов|refresh/i.test(String(errMsg))) return { retry: true, where: 'runner-err' };
@@ -691,6 +807,8 @@ async function sendChatImageInBackground(chatId, dataUrl, chatName) {
         } catch (e) {
             const msg = String(e && e.message || e);
             if (e && (e.name === 'AbortError' || /aborted|timed out|Failed to fetch|network/i.test(msg))) {
+                // обрыв на загрузке файла безопасно повторить, на отправке в чат - нет
+                if (stage === 'send') throw new Error('Связь оборвалась при отправке. Проверьте чат: картинка могла уйти, повторно не отправляю');
                 return { retry: true, where: 'network', networkErr: msg };
             }
             throw e;
@@ -711,71 +829,36 @@ async function sendChatImageInBackground(chatId, dataUrl, chatName) {
     return { fileId: res.fileId };
 }
 
+// Авторизация для фоновых задач: из вкладки FunPay или через account/get, без загрузки главной.
+// force - FunPay отклонил csrf, нужен свежий.
 async function getAuthDetailsForBackground(force) {
-    const goldenKeyCookie = await chrome.cookies.get({ url: 'https://funpay.com', name: 'golden_key' });
-    if (!goldenKeyCookie || !goldenKeyCookie.value) {
-        console.error("FP Tools: golden_key не найден.");
-        return {};
-    }
-    const golden_key = goldenKeyCookie.value;
-    const phpSessIdCookie = await chrome.cookies.get({ url: 'https://funpay.com', name: 'PHPSESSID' });
-    const phpsessid = phpSessIdCookie?.value || '';
-
-    if (!force) {
-        const tabs = await chrome.tabs.query({ url: "https://funpay.com/*" });
-        for (const tab of tabs) {
-            try {
-                if (tab.discarded) continue;
-                const response = await chrome.tabs.sendMessage(tab.id, { action: "getAppData" });
-                if (response && response.success) {
-                    const appData = Array.isArray(response.data) ? response.data[0] : response.data;
-                    if (appData && appData['csrf-token'] && appData.userId) {
-                        return {
-                            golden_key: golden_key,
-                            phpsessid: phpsessid,
-                            csrf_token: appData['csrf-token'],
-                            userId: appData.userId,
-                            username: appData.userName,
-                        };
-                    }
-                }
-            } catch (e) {
-                console.warn(`FP Tools: appData из вкладки ${tab.id} недоступна.`);
-            }
-        }
-    }
-
-    try {
-        const fresh = await fetchFreshCsrf();
-        return { golden_key, phpsessid, ...fresh };
-    } catch (e) {
-        console.error("FP Tools: свежий csrf недоступен.", e.message);
-        return { golden_key, phpsessid };
-    }
+    return getFpAuth({ fresh: !!force });
 }
 
 // ── Telegram integration deps ─────────────────────────────────────────────────
 // Получить последние заказы (детально) для уведомлений/команд.
-async function tgFetchOrders(limit) {
+// strict: при сбое вернуть null, а не [] (чтобы не отметить изменение обработанным)
+async function tgFetchOrders(limit, strict = false) {
+    const fail = strict ? null : [];
     try {
         const auth = await getAuthDetailsForBackground();
-        if (!auth.golden_key) return [];
+        if (!auth.golden_key || auth.paused) return fail;
         // credentials:'include' заставляет браузер приложить настоящие cookie
         // активной сессии (ручной заголовок Cookie браузер игнорирует - forbidden header).
         const resp = await fetch('https://funpay.com/orders/trade', {
             credentials: 'include',
             cache: 'no-store'
         });
-        if (!resp.ok) return [];
+        if (!resp.ok) return fail;
         // Если нас разлогинило/редиректнуло на страницу входа - не считаем это заказами.
-        if (/\/account\/login/.test(resp.url)) return [];
+        if (/\/account\/(login|blocked)/.test(resp.url)) return fail;
         const html = await resp.text();
         const orders = await parseHtmlViaOffscreen(html, 'parseOrdersDetailed');
-        const arr = Array.isArray(orders) ? orders : [];
-        return (limit && limit > 0) ? arr.slice(0, limit) : arr;
+        if (!Array.isArray(orders)) return fail;
+        return (limit && limit > 0) ? orders.slice(0, limit) : orders;
     } catch (e) {
         console.error('FP Tools: tgFetchOrders error:', e.message);
-        return [];
+        return fail;
     }
 }
 
@@ -784,9 +867,8 @@ async function tgFetchProfileInfo() {
     try {
         const auth = await getAuthDetailsForBackground();
         if (!auth.golden_key) return null;
-        const resp = await fetch('https://funpay.com/', { credentials: 'include', cache: 'no-store' });
-        const html = await resp.text();
-        const info = await parseHtmlViaOffscreen(html, 'parseProfileInfo');
+        let info = null;
+        try { const acc = await apiGetAccount(); info = { username: acc.username, balance: accountBalanceText(acc) }; } catch (_) {}
         const orders = await tgFetchOrders(0);
         // "Активные" = заказы, требующие действия (оплачен/в работе), а не вся история.
         const activeStatuses = ['paid', 'active', 'pending', 'оплачен', 'в работе'];
@@ -809,26 +891,10 @@ async function tgFetchProfileInfo() {
 async function tgFetchChatList() {
     try {
         const auth = await getAuthDetailsForBackground();
-        if (!auth.golden_key || !auth.csrf_token || !auth.userId) return [];
-        const payload = {
-            objects: JSON.stringify([{ type: 'chat_bookmarks', id: auth.userId, tag: '0000000000', data: false }]),
-            request: false,
-            csrf_token: auth.csrf_token
-        };
-        const resp = await fetch('https://funpay.com/runner/', {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-                'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                'x-requested-with': 'XMLHttpRequest'
-            },
-            body: new URLSearchParams(payload).toString()
-        });
-        if (!resp.ok) return [];
-        const data = await resp.json();
-        const chatObj = data.objects.find(o => o.type === 'chat_bookmarks');
-        if (!chatObj || !chatObj.data || !chatObj.data.html) return [];
-        const chats = await parseHtmlViaOffscreen(chatObj.data.html, 'parseChatList');
+        if (auth.paused || !auth.golden_key || !auth.csrf_token || !auth.userId) return [];
+        const snap = await getChatBookmarks(auth, { maxAgeMs: 25000 });
+        if (!snap.html) return [];
+        const chats = await parseHtmlViaOffscreen(snap.html, 'parseChatList');
         return Array.isArray(chats) ? chats : [];
     } catch (e) {
         return [];
@@ -912,7 +978,7 @@ telegramInit({
 });
 
 // Полный цикл Telegram: приём команд (getUpdates) + уведомления (сообщения/заказы).
-let _tgChatTag = null;
+let _tgOrdersSeen = null;   // версия счётчиков заказов, по которой уже проверили заказы
 async function runTelegramCheckCycle() {
     const { fpToolsTelegram } = await chrome.storage.local.get('fpToolsTelegram');
     const cfg = fpToolsTelegram || {};
@@ -934,11 +1000,27 @@ async function runTelegramCheckCycle() {
         } catch (e) { console.error('FP Tools: TG msg notify:', e.message); }
     }
 
-    // 3) уведомления о новых заказах
+    // 3) уведомления о новых заказах: страницу заказов грузим, только когда в runner
+    //    поменялись счётчики заказов (orders_counters), а не каждые 30 секунд
     if (cfg.notifyOrders) {
         try {
-            const orders = await tgFetchOrders(0);
-            if (orders.length) await telegramNotifyNewOrders(orders);
+            const auth = await getAuthDetailsForBackground();
+            if (!auth.paused && auth.csrf_token && auth.userId) {
+                // опрос runner заодно запускает чтение ленты событий, которая и присылает новые заказы
+                const snap = await getChatBookmarks(auth, { maxAgeMs: 25000 });
+                const feedOn = eventsAvailable(auth.userId) && eventsFeedActive(auth.userId);
+                const key = `${auth.userId}:${snap.countersVersion}`;
+                if (feedOn) {
+                    _tgOrdersSeen = key;
+                } else if (snap.countersVersion && key !== _tgOrdersSeen) {
+                    // изменение отмечаем обработанным только после успешной загрузки страницы
+                    const orders = await tgFetchOrders(0, true);
+                    if (orders) {
+                        if (orders.length) await telegramNotifyNewOrders(orders);
+                        _tgOrdersSeen = key;
+                    }
+                }
+            }
         } catch (e) { console.error('FP Tools: TG order notify:', e.message); }
     }
 }
@@ -988,8 +1070,10 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 25000) {
 async function cloneBuildFieldsInternal(auth, nodeId, attributes, attributePairs) {
     if (!nodeId) throw new Error('Неизвестна подкатегория (node) лота.');
     
-    const editUrl = `https://funpay.com/lots/offerEdit?node=${nodeId}&setlocale=en`;
-    const { response: resp, seal } = await fptFetchWithSeal(editUrl, {});
+    // Язык разметки задаёт адрес (/en/...), если есть заголовок X-Requested-With. Язык аккаунта
+    // через ?setlocale больше не переключаем: это меняло настройки пользователя на сайте.
+    const editUrl = `https://funpay.com/en/lots/offerEdit?node=${nodeId}`;
+    const { response: resp, seal } = await fptFetchWithSeal(editUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
     if (!resp.ok) {
         if (seal.present && !seal.valid) throw new Error(GOLDEN_SEAL_ERROR);
         throw new Error(`Не удалось открыть форму категории: ${resp.status}`);
@@ -998,10 +1082,7 @@ async function cloneBuildFieldsInternal(auth, nodeId, attributes, attributePairs
     if (/account\/login|name="login"/i.test(html) && !/form-offer-editor/i.test(html)) {
         throw new Error(GOLDEN_SEAL_ERROR);
     }
-    
-    // ВОЗВРАЩАЕМ русский язык вашему аккаунту
-    await fetch(`https://funpay.com/?setlocale=ru`, { credentials: 'include' });
-    
+
     const fields = await parseHtmlViaOffscreen(html, 'solveCloneForm', { attributes: attributes || [], attributePairs: attributePairs || [] });
     if (!fields) throw new Error('Не удалось разобрать форму категории.');
     fields.node_id = String(nodeId);
@@ -1111,37 +1192,13 @@ async function runDiscordCheckCycle() {
         const auth = await getAuthDetailsForBackground();
         if (!auth.golden_key || !auth.csrf_token || !auth.userId) throw new Error("Нет данных авторизации для Discord-цикла.");
 
-        const runnerPayload = {
-            objects: JSON.stringify([{
-                type: "chat_bookmarks",
-                id: auth.userId,
-                tag: lastDiscordChatTag || "0000000000",
-                data: false
-            }]),
-            request: false,
-            csrf_token: auth.csrf_token
-        };
+        if (auth.paused) return;
+        const snap = await getChatBookmarks(auth, { maxAgeMs: 25000 });
+        if (!snap.html || snap.version === lastDiscordChatTag) return;
 
-        const response = await fetch("https://funpay.com/runner/", {
-            method: "POST",
-            credentials: 'include',
-            headers: {
-                "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
-                "x-requested-with": "XMLHttpRequest"
-            },
-            body: new URLSearchParams(runnerPayload).toString()
-        });
-
-        if (!response.ok) throw new Error(`Runner-запрос для Discord провалился: ${response.status}`);
-
-        const data = await response.json();
-        const chatObject = data.objects.find(o => o.type === "chat_bookmarks");
-
-        if (!chatObject || !chatObject.data || !chatObject.data.html) return;
-
-        lastDiscordChatTag = chatObject.tag;
-
-        const parsedChats = await parseHtmlViaOffscreen(chatObject.data.html, 'parseChatList');
+        const parsedChats = await parseHtmlViaOffscreen(snap.html, 'parseChatList');
+        if (!Array.isArray(parsedChats)) return;
+        const discordVersion = snap.version;
 
         // Telegram: уведомления о новых сообщениях (тот же источник, что и Discord).
         try { await telegramNotifyNewMessages(parsedChats); } catch (e) { console.error('FP Tools: TG notify msgs:', e.message); }
@@ -1176,6 +1233,7 @@ async function runDiscordCheckCycle() {
             }
             await chrome.storage.local.set({ fpToolsProcessedDiscordIds: idsToStore, fpToolsDiscordSeeded: true });
         }
+        lastDiscordChatTag = discordVersion;
 
     } catch (e) {
         console.error(`FP Tools: Ошибка в цикле проверки Discord: ${e.message}`);
@@ -1183,120 +1241,488 @@ async function runDiscordCheckCycle() {
 }
 
 
-// --- ИЗМЕНЕННЫЙ БЛОК: ЭКСПОРТ И ИМПОРТ ЛОТОВ ---
+// --- ИМПОРТ ЛОТОВ ---
+//
+// Раньше весь импорт (все лоты целиком со всеми полями) хранился одним объектом: после каждого
+// лота он заново записывался в хранилище и целиком рассылался во все вкладки, а меню
+// перерисовывало список всех лотов. На тысячах лотов это и давало лаги.
+// Теперь данные разделены:
+//   fpToolsLotImportProcess - короткая сводка (состояние, позиция, токен, кэш форм);
+//   fptImportLots           - сами лоты, пишутся один раз при старте, в памяти воркера кэшируются;
+//   fptImportState          - статус каждого лота одной буквой (p в очереди, s создан, e ошибка, k пропущен),
+//                             тексты ошибок и число попыток только у тех, у кого они есть;
+//   fptImportLog            - журнал последних ответов FunPay (настоящий текст ответа).
+// Во вкладки уходит только маленький пакет: счётчики, текущий лот и новая строка журнала.
 
-async function sendImportProgressUpdate(progressData) {
-    const tabs = await chrome.tabs.query({ url: "*://funpay.com/*" });
+const IMPORT_LOTS_KEY = 'fptImportLots';
+const IMPORT_STATE_KEY = 'fptImportState';
+const IMPORT_LOG_KEY = 'fptImportLog';
+const IMPORT_LOG_MAX = 400;
+const IMPORT_ALARM = 'fptLotImportNext';
+const IMPORT_GAP_MS = 4000;          // пауза между созданием лотов
+const IMPORT_GAP_MAX_MS = 15000;
+const IMPORT_POSTPONE_MS = 24 * 3600 * 1000;
+let importBusy = false;
+let _impLots = null;                 // { id, list } - кэш лотов текущего импорта
+let _impState = null;                // { id, codes: [], err: {}, tries: {} }
+let _impLog = null;                  // { id, list }
+
+function impCounts(codes) {
+    const c = { ok: 0, err: 0, skip: 0, pending: 0 };
+    for (const x of codes) {
+        if (x === 's') c.ok++; else if (x === 'e') c.err++; else if (x === 'k') c.skip++; else c.pending++;
+    }
+    return c;
+}
+
+// старый формат (process.lots со всеми полями) переводим в новый один раз
+async function impMigrate(meta) {
+    if (!meta || !Array.isArray(meta.lots)) return meta;
+    const id = meta.id || ('imp' + Date.now());
+    const list = meta.lots.map((l) => ({ t: l.sourceTitle || '', c: l.sourceCategory || '', d: l.data || {} }));
+    const codes = meta.lots.map((l) => l.status === 'success' ? 's' : l.status === 'error' ? 'e' : l.status === 'skipped' ? 'k' : 'p').join('');
+    const err = {}, tries = {};
+    meta.lots.forEach((l, i) => { if (l.error) err[i] = String(l.error); if (l.retries) tries[i] = l.retries; });
+    const next = { v: 2, id, name: meta.name || 'Импорт', state: meta.state === 'postponed' ? 'postponed' : 'running',
+        total: list.length, currentIndex: meta.currentIndex || 0, createdAt: Date.now(), gap: meta.gap, csrf: null, forms: {} };
+    await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: next, [IMPORT_LOTS_KEY]: { id, list },
+        [IMPORT_STATE_KEY]: { id, codes, err, tries }, [IMPORT_LOG_KEY]: { id, list: [] } });
+    _impLots = { id, list }; _impState = { id, codes: codes.split(''), err, tries }; _impLog = { id, list: [] };
+    return next;
+}
+
+async function impLoad() {
+    let meta = (await chrome.storage.local.get(IMPORT_PROCESS_KEY))[IMPORT_PROCESS_KEY];
+    if (!meta) return null;
+    meta = await impMigrate(meta);
+    if (!_impLots || _impLots.id !== meta.id) {
+        const v = (await chrome.storage.local.get(IMPORT_LOTS_KEY))[IMPORT_LOTS_KEY];
+        _impLots = v && v.id === meta.id ? v : { id: meta.id, list: [] };
+    }
+    if (!_impState || _impState.id !== meta.id) {
+        const v = (await chrome.storage.local.get(IMPORT_STATE_KEY))[IMPORT_STATE_KEY];
+        _impState = v && v.id === meta.id
+            ? { id: meta.id, codes: String(v.codes || '').split(''), err: v.err || {}, tries: v.tries || {}, verify: v.verify || {} }
+            : { id: meta.id, codes: Array(meta.total).fill('p'), err: {}, tries: {} };
+    }
+    if (!_impLog || _impLog.id !== meta.id) {
+        const v = (await chrome.storage.local.get(IMPORT_LOG_KEY))[IMPORT_LOG_KEY];
+        _impLog = v && v.id === meta.id ? v : { id: meta.id, list: [] };
+    }
+    return meta;
+}
+
+async function impSave(meta, { lots = false } = {}) {
+    const o = { [IMPORT_PROCESS_KEY]: meta,
+        [IMPORT_STATE_KEY]: { id: meta.id, codes: _impState.codes.join(''), err: _impState.err, tries: _impState.tries, verify: _impState.verify || {} },
+        [IMPORT_LOG_KEY]: _impLog };
+    if (lots) o[IMPORT_LOTS_KEY] = _impLots;
+    await chrome.storage.local.set(o);
+}
+
+async function impClear() {
+    _impLots = _impState = _impLog = null;
+    try { await chrome.alarms.clear(IMPORT_ALARM); } catch (_) {}
+    await chrome.storage.local.remove([IMPORT_PROCESS_KEY, IMPORT_LOTS_KEY, IMPORT_STATE_KEY, IMPORT_LOG_KEY]);
+}
+
+function impLogAdd(entry) {
+    const e = { t: Date.now(), ...entry };
+    _impLog.list.push(e);
+    if (_impLog.list.length > IMPORT_LOG_MAX) _impLog.list.splice(0, _impLog.list.length - IMPORT_LOG_MAX);
+    return e;
+}
+
+function impSummary(meta, extra = {}) {
+    const lots = (_impLots && _impLots.list) || [];
+    const i = meta.currentIndex;
+    const cur = lots[i] ? { i, title: lots[i].t, code: _impState.codes[i], error: _impState.err[i] || null, tries: _impState.tries[i] || 0 } : null;
+    return { id: meta.id, name: meta.name, state: meta.state, total: meta.total, currentIndex: i, nextAt: meta.nextAt || 0,
+        gap: meta.gap || IMPORT_GAP_MS, counts: impCounts(_impState.codes), current: cur, ...extra };
+}
+
+async function sendImportProgressUpdate(data) {
+    let tabs = [];
+    try { tabs = await chrome.tabs.query({ url: "https://funpay.com/*" }); } catch (_) {}
     tabs.forEach(tab => {
-        chrome.tabs.sendMessage(tab.id, {
-            action: 'lotImportProgressUpdate',
-            data: progressData
-        }).catch(e => {});
+        chrome.tabs.sendMessage(tab.id, { action: 'lotImportProgressUpdate', data }).catch(() => {});
     });
 }
 
-async function processNextLotImport() {
-    const { [IMPORT_PROCESS_KEY]: process } = await chrome.storage.local.get(IMPORT_PROCESS_KEY);
-    
-    // Если процесса нет, или он отложен, или закончен - выходим.
-    if (!process || process.state === 'postponed' || process.currentIndex >= process.lots.length) {
-        if (process && process.currentIndex >= process.lots.length) {
-            await chrome.storage.local.remove(IMPORT_PROCESS_KEY);
-            sendImportProgressUpdate({ finished: true, lots: process.lots || [] });
-        }
-        return;
-    }
-
-    const currentLot = process.lots[process.currentIndex];
-    
-    // Если лот уже успешно создан или пропущен, переходим к следующему
-    if (currentLot.status === 'success' || currentLot.status === 'skipped') {
-        process.currentIndex++;
-        await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: process });
-        processNextLotImport(); // Сразу переходим к следующему
-        return;
-    }
-    
-    // Если попытки исчерпаны, останавливаемся
-    if (currentLot.retries >= RETRY_LIMIT) {
-        currentLot.status = 'error';
-        currentLot.error = `Превышен лимит попыток (${RETRY_LIMIT}). Процесс остановлен.`;
-        await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: process });
-        sendImportProgressUpdate(process);
-        return;
-    }
-
-    try {
-        const auth = await getAuthDetailsForBackground();
-        if (!auth.csrf_token) throw new Error("Не удалось получить CSRF-токен.");
-
-        const formData = new URLSearchParams(currentLot.data);
-        formData.set('csrf_token', auth.csrf_token);
-        formData.set('offer_id', '0'); // Всегда создаем новый лот
-        formData.set('active', 'on'); // Активируем по умолчанию
-
-        const { response, seal } = await fptFetchWithSeal("https://funpay.com/lots/offerSave", {
-            method: "POST",
-            headers: { 
-                "X-Requested-With": "XMLHttpRequest", 
-                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
-            },
-            body: formData
-        });
-
-        if (!response.ok) {
-            if (seal.present && !seal.valid) throw new Error(GOLDEN_SEAL_ERROR);
-            throw new Error(`Ошибка сети: ${response.statusText}`);
-        }
-        
-        const result = await response.json();
-        
-        if (result && (result.error === 0 || result.error === false)) {
-            currentLot.status = 'success';
-            process.currentIndex++;
-            await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: process });
-            sendImportProgressUpdate(process);
-            setTimeout(processNextLotImport, 500); // Небольшая задержка перед следующим
-        } else {
-            throw new Error(result.msg || `Неизвестная ошибка API: ${JSON.stringify(result)}`);
-        }
-
-    } catch (error) {
-        currentLot.retries++;
-        currentLot.status = 'pending';
-        currentLot.error = error.message;
-        await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: process });
-        sendImportProgressUpdate(process);
-        
-        // Если это была не последняя попытка, делаем таймаут
-        if (currentLot.retries < RETRY_LIMIT) {
-            setTimeout(processNextLotImport, RETRY_DELAY);
-        }
-    }
+// короткие паузы ждём здесь, длинные через будильник: воркер может уснуть
+function scheduleLotImport(ms) {
+    if (ms <= 20000) setTimeout(processNextLotImport, ms);
+    else chrome.alarms.create(IMPORT_ALARM, { when: Date.now() + ms });
 }
 
-// --- КОНЕЦ ИЗМЕНЕННОГО БЛОКА ---
+function importFormBody(data, csrf) {
+    const body = new URLSearchParams();
+    for (const [k, v] of Object.entries(data || {})) {
+        if (v === undefined || v === null) continue;
+        if (Array.isArray(v)) body.set(k, k === 'fields[images]' ? v.join(',') : v.join('\n'));
+        else if (typeof v === 'boolean') body.set(k, v ? 'on' : '');
+        else body.set(k, String(v));
+    }
+    body.delete('location');
+    body.delete('query');
+    body.set('csrf_token', csrf);
+    body.set('offer_id', '0');
+    body.set('active', 'on');
+    return body;
+}
+
+async function processNextLotImport() {
+    if (importBusy) return;
+    importBusy = true;
+    let next = null;
+    try {
+        next = await importStep();
+    } catch (e) {
+        console.warn('FP Tools import step failed:', e);
+        next = 30000;
+    } finally {
+        importBusy = false;
+    }
+    if (next != null) scheduleLotImport(next);
+}
+
+// один шаг импорта; возвращает, через сколько мс делать следующий (или null)
+// Есть ли среди своих лотов раздела лот с таким названием. После ответа 5xx или обрыва связи
+// на offerSave лот мог создаться, поэтому перед повтором смотрим список лотов.
+// true - нашли, false - точно нет, null - проверить не удалось.
+function impNorm(t) {
+    return String(t || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+async function impVerifyCreated(node, title) {
+    const want = impNorm(title);
+    if (!want) return null;
+    try {
+        const r = await fetch(`https://funpay.com/lots/${encodeURIComponent(node)}/trade`, { credentials: 'include', cache: 'no-store' });
+        if (!r.ok) return null;
+        const html = await r.text();
+        const re = /class="tc-desc-text"[^>]*>([\s\S]*?)<\/div>/g;
+        let m;
+        while ((m = re.exec(html))) if (impNorm(m[1]) === want) return true;
+        return /tc-item|offer-list|showcase/.test(html) ? false : null;
+    } catch (_) { return null; }
+}
+
+async function importStep() {
+    const meta = await impLoad();
+    if (!meta) return null;
+    if (meta.state === 'paused') return null;
+    if (meta.state === 'postponed') {
+        if (!meta.nextAt || Date.now() < meta.nextAt) return meta.nextAt ? Math.max(60000, meta.nextAt - Date.now()) : null;
+        meta.state = 'running';
+        meta.nextAt = 0;
+        const e = impLogAdd({ kind: 'info', msg: 'Прошли сутки, импорт продолжается.' });
+        await impSave(meta);
+        sendImportProgressUpdate(impSummary(meta, { log: e }));
+    }
+
+    const lots = _impLots.list;
+    const codes = _impState.codes;
+    while (meta.currentIndex < meta.total && (codes[meta.currentIndex] === 's' || codes[meta.currentIndex] === 'k' || codes[meta.currentIndex] === 'e')) {
+        meta.currentIndex++;
+    }
+    if (meta.currentIndex >= meta.total) {
+        const c = impCounts(codes);
+        meta.state = 'finished';
+        const e = impLogAdd({ kind: 'info', msg: `Импорт закончен: создано ${c.ok}, ошибок ${c.err}, пропущено ${c.skip}.` });
+        await impSave(meta);
+        sendImportProgressUpdate(impSummary(meta, { log: e, finished: true }));
+        return null;
+    }
+
+    const i = meta.currentIndex;
+    const lot = lots[i] || { t: '', d: {} };
+    const title = lot.t || `Лот #${i + 1}`;
+    const tries = _impState.tries;
+    const err = _impState.err;
+    const report = async (entry, opts = {}) => {
+        const e = entry ? impLogAdd({ i, title, ...entry }) : null;
+        await impSave(meta);
+        sendImportProgressUpdate(impSummary(meta, { log: e, ...opts }));
+    };
+
+    if ((tries[i] || 0) >= RETRY_LIMIT && !(_impState.verify && _impState.verify[i])) {
+        codes[i] = 'e';
+        err[i] = err[i] || `Превышен лимит попыток (${RETRY_LIMIT}).`;
+        meta.currentIndex++;
+        await report({ kind: 'err', msg: err[i] });
+        return 500;
+    }
+    if (!lot.d || !lot.d.node_id) {
+        codes[i] = 'e';
+        err[i] = 'В файле у лота нет раздела (node_id).';
+        meta.currentIndex++;
+        await report({ kind: 'err', msg: err[i] });
+        return 500;
+    }
+
+    if (!meta.csrf) {
+        const auth = await getAuthDetailsForBackground();
+        if (!auth.csrf_token) {
+            err[i] = 'Нет авторизации FunPay, повтор через минуту.';
+            await report({ kind: 'wait', msg: err[i] });
+            return 60000;
+        }
+        meta.csrf = auth.csrf_token;
+    }
+
+    const gap = Math.min(IMPORT_GAP_MAX_MS, Math.max(meta.gapBase || IMPORT_GAP_MS, meta.gap || IMPORT_GAP_MS));
+    const node = String(lot.d.node_id);
+    meta.forms = meta.forms || {};
+    let tpl = meta.forms[node];
+    if (!tpl || Date.now() - tpl.at > 10 * 60 * 1000) {
+        try {
+            const r = await fetch(`https://funpay.com/lots/offerEdit?node=${encodeURIComponent(node)}`, { credentials: 'include', cache: 'no-store' });
+            if ([429, 502, 503, 504].includes(r.status)) {
+                meta.busy = (meta.busy || 0) + 1;
+                const wait = Math.min(300000, 30000 * meta.busy);
+                err[i] = `FunPay ответил ${r.status} на форму раздела, жду ${Math.round(wait / 1000)} сек`;
+                await report({ kind: 'wait', http: r.status, msg: err[i] });
+                return wait;
+            }
+            const html = await r.text();
+            const fields = /form-offer-editor/.test(html) ? await parseHtmlViaOffscreen(html, 'parseLotEditPage') : null;
+            if (!fields) {
+                const lead = (html.match(/<p class="lead">([\s\S]*?)<\/p>/) || [])[1];
+                codes[i] = 'e';
+                err[i] = lead ? lead.replace(/<[^>]+>/g, '').trim() : `Раздел ${node} недоступен для этого аккаунта.`;
+                meta.currentIndex++;
+                await report({ kind: 'err', http: r.status, msg: err[i] });
+                return gap;
+            }
+            tpl = { at: Date.now(), fields };
+            meta.forms[node] = tpl;
+            if (fields.csrf_token) meta.csrf = fields.csrf_token;
+        } catch (e) {
+            tpl = null;
+        }
+    }
+    const lotFields = tpl ? { ...tpl.fields, ...lot.d } : { ...lot.d };
+    if (tpl && tpl.fields.form_created_at) lotFields.form_created_at = tpl.fields.form_created_at;
+    lotFields.deleted = '';
+
+    const verify = _impState.verify || (_impState.verify = {});
+    if (verify[i]) {
+        const found = await impVerifyCreated(node, lotFields['fields[summary][ru]'] || lot.t);
+        if (found === true) {
+            delete verify[i];
+            codes[i] = 's';
+            delete err[i];
+            delete tries[i];
+            meta.currentIndex++;
+            await report({ kind: 'ok', msg: 'Лот уже был создан, повторно не отправляю' });
+            return gap;
+        }
+        if (found === null) {
+            meta.busy = (meta.busy || 0) + 1;
+            const wait = Math.min(300000, 15000 * meta.busy);
+            err[i] = `Не удалось проверить, создан ли лот, проверю снова через ${Math.round(wait / 1000)} сек`;
+            await report({ kind: 'wait', msg: err[i] });
+            return wait;
+        }
+        delete verify[i];
+    }
+
+    let response, result = null, text = '';
+    try {
+        ({ response } = await fptFetchWithSeal('https://funpay.com/lots/offerSave', {
+            method: 'POST',
+            headers: { 'Accept': '*/*', 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: importFormBody(lotFields, meta.csrf)
+        }));
+        text = await response.text();
+        try { result = JSON.parse(text); } catch (_) {}
+    } catch (e) {
+        // запрос мог дойти до FunPay: перед повтором проверим список лотов
+        meta.busy = (meta.busy || 0) + 1;
+        verify[i] = true;
+        tries[i] = (tries[i] || 0) + 1;
+        const wait = Math.min(300000, 15000 * meta.busy);
+        err[i] = `Нет связи с FunPay (${e.message}), через ${Math.round(wait / 1000)} сек проверю, создан ли лот`;
+        await report({ kind: 'wait', msg: err[i] });
+        return wait;
+    }
+    const raw = text.length > 800 ? text.slice(0, 800) + '…' : text;
+
+    // 429: запрос не выполнялся, повтор после паузы безопасен.
+    // 5xx: лот мог создаться, поэтому перед повтором проверяем список лотов.
+    if (response.status === 429 || response.status >= 500) {
+        meta.busy = (meta.busy || 0) + 1;
+        meta.gap = Math.min(IMPORT_GAP_MAX_MS, Math.round(gap * 1.5));
+        const wait = Math.min(300000, 30000 * Math.pow(2, Math.min(meta.busy - 1, 3)));
+        if (response.status >= 500) { verify[i] = true; tries[i] = (tries[i] || 0) + 1; }
+        err[i] = response.status === 429
+            ? `FunPay ответил 429, жду ${Math.round(wait / 1000)} сек`
+            : `FunPay ответил ${response.status}, через ${Math.round(wait / 1000)} сек проверю, создан ли лот`;
+        await report({ kind: 'wait', http: response.status, msg: err[i], raw: /<html/i.test(raw) ? '' : raw });
+        return wait;
+    }
+    meta.busy = 0;
+
+    if (response.status === 400 || response.status === 403 || /csrf/i.test(text.slice(0, 500))) {
+        meta.csrf = null;
+        delete meta.forms[node];
+        tries[i] = (tries[i] || 0) + 1;
+        err[i] = 'FunPay отклонил токен, обновляю авторизацию';
+        await report({ kind: 'wait', http: response.status, msg: err[i], raw: /<html/i.test(raw) ? '' : raw });
+        return 3000;
+    }
+
+    const fieldName = (k) => {
+        const key = String(k || '').replace(/^fields\[/, '').replace(/\].*$/, '');
+        return ({ summary: 'название', desc: 'описание', payment_msg: 'сообщение покупателю', price: 'цена',
+                  amount: 'количество', secrets: 'товары автовыдачи', images: 'картинки' })[key] || key;
+    };
+    const errs = result && Array.isArray(result.errors)
+        ? result.errors.map(e => Array.isArray(e) ? `${fieldName(e[0])}: ${e[1]}` : String(e)).filter(Boolean) : [];
+    if (result && !result.error && !errs.length) {
+        codes[i] = 's';
+        delete err[i];
+        delete tries[i];
+        meta.currentIndex++;
+        if (meta.gap && meta.gap > (meta.gapBase || IMPORT_GAP_MS)) meta.gap = Math.max(meta.gapBase || IMPORT_GAP_MS, Math.round(meta.gap * 0.9));
+        await report({ kind: 'ok', http: response.status, msg: 'Лот создан', raw });
+        return gap;
+    }
+
+    tries[i] = (tries[i] || 0) + 1;
+    const msg = errs.join('; ') || (result && (result.msg || (typeof result.error === 'string' ? result.error : ''))) ||
+        (result ? '' : `Непонятный ответ FunPay (${response.status})`);
+    err[i] = msg || 'FunPay вернул ошибку без текста';
+    if (tries[i] >= RETRY_LIMIT) {
+        codes[i] = 'e';
+        meta.currentIndex++;
+        await report({ kind: 'err', http: response.status, msg: `${err[i]} (попыток: ${tries[i]})`, raw });
+        return gap;
+    }
+    await report({ kind: 'retry', http: response.status, msg: `${err[i]} (попытка ${tries[i]} из ${RETRY_LIMIT})`, raw });
+    return RETRY_DELAY + gap;
+}
+
+async function importStart(lots, name, gapSec) {
+    await impClear();
+    const id = 'imp' + Date.now();
+    const list = lots.map((l) => ({ t: String(l.sourceTitle || ''), c: String(l.sourceCategory || ''), d: l.data || {} }));
+    const base = Math.max(IMPORT_GAP_MS, Math.min(IMPORT_GAP_MAX_MS, (Number(gapSec) || 4) * 1000));
+    const meta = { v: 2, id, name: name || `Импорт от ${new Date().toLocaleString()}`, state: 'running',
+        total: list.length, currentIndex: 0, createdAt: Date.now(), gapBase: base, gap: base, csrf: null, forms: {} };
+    _impLots = { id, list };
+    _impState = { id, codes: Array(list.length).fill('p'), err: {}, tries: {}, verify: {} };
+    _impLog = { id, list: [] };
+    const e = impLogAdd({ kind: 'info', msg: `Импорт запущен: ${list.length} лотов, пауза между лотами ${Math.round(base / 1000)} сек.` });
+    await impSave(meta, { lots: true });
+    sendImportProgressUpdate(impSummary(meta, { log: e }));
+    processNextLotImport();
+}
+
+async function importControl(cmd, arg) {
+    const meta = await impLoad();
+    if (!meta) return { success: false, error: 'Импорт не найден.' };
+    let e = null;
+    if (cmd === 'pause') {
+        meta.state = 'paused';
+        try { await chrome.alarms.clear(IMPORT_ALARM); } catch (_) {}
+        e = impLogAdd({ kind: 'info', msg: 'Импорт на паузе.' });
+    } else if (cmd === 'resume') {
+        meta.state = 'running'; meta.nextAt = 0; meta.busy = 0;
+        e = impLogAdd({ kind: 'info', msg: 'Импорт продолжается.' });
+    } else if (cmd === 'retryErrors') {
+        let n = 0, first = -1;
+        _impState.codes.forEach((c, i) => { if (c === 'e') { _impState.codes[i] = 'p'; delete _impState.tries[i]; n++; if (first < 0) first = i; } });
+        if (first >= 0 && first < meta.currentIndex) meta.currentIndex = first;
+        if (meta.state === 'finished') meta.state = 'running';
+        e = impLogAdd({ kind: 'info', msg: n ? `Лоты с ошибками (${n}) снова в очереди.` : 'Лотов с ошибками нет.' });
+    } else if (cmd === 'postpone') {
+        meta.state = 'postponed'; meta.nextAt = Date.now() + IMPORT_POSTPONE_MS;
+        try { await chrome.alarms.clear(IMPORT_ALARM); } catch (_) {}
+        chrome.alarms.create(IMPORT_ALARM, { when: meta.nextAt });
+        e = impLogAdd({ kind: 'info', msg: 'Импорт отложен на 24 часа и продолжится сам.' });
+    } else if (cmd === 'skip') {
+        const i = Number(arg);
+        if (!(i >= 0 && i < meta.total)) return { success: false, error: 'Лот не найден.' };
+        _impState.codes[i] = 'k';
+        e = impLogAdd({ kind: 'info', i, title: (_impLots.list[i] || {}).t, msg: 'Пропущен вручную.' });
+    } else if (cmd === 'gap') {
+        const base = Math.max(IMPORT_GAP_MS, Math.min(IMPORT_GAP_MAX_MS, (Number(arg) || 4) * 1000));
+        meta.gapBase = base; meta.gap = Math.max(meta.gap || base, base);
+        e = impLogAdd({ kind: 'info', msg: `Пауза между лотами: ${Math.round(base / 1000)} сек.` });
+    }
+    await impSave(meta);
+    sendImportProgressUpdate(impSummary(meta, { log: e }));
+    if (meta.state === 'running' && ['resume', 'retryErrors', 'skip'].includes(cmd)) processNextLotImport();
+    return { success: true };
+}
+
+async function importFullState() {
+    const meta = await impLoad();
+    if (!meta) return null;
+    return {
+        ...impSummary(meta),
+        titles: _impLots.list.map((l) => l.t),
+        cats: _impLots.list.map((l) => l.c),
+        codes: _impState.codes.join(''),
+        err: _impState.err,
+        log: _impLog.list,
+    };
+}
+
+async function importRest(which) {
+    const meta = await impLoad();
+    if (!meta) return [];
+    const want = which === 'errors' ? ['e'] : ['e', 'p'];
+    return _impLots.list
+        .map((l, i) => ({ l, c: _impState.codes[i] }))
+        .filter((x) => want.includes(x.c))
+        .map((x) => ({ sourceTitle: x.l.t, sourceCategory: x.l.c, data: x.l.d }));
+}
+
+// воркер перезапустился посреди импорта: продолжаем с того же места
+(async () => {
+    try {
+        const meta = await impLoad();
+        if (!meta) return;
+        if (meta.state === 'postponed' && meta.nextAt) {
+            if (!(await chrome.alarms.get(IMPORT_ALARM))) chrome.alarms.create(IMPORT_ALARM, { when: Math.max(Date.now() + 60000, meta.nextAt) });
+            return;
+        }
+        if (meta.state !== 'running' || meta.currentIndex >= meta.total) return;
+        if (!(await chrome.alarms.get(IMPORT_ALARM))) scheduleLotImport(5000);
+    } catch (_) {}
+})();
+
+// --- КОНЕЦ ИМПОРТА ЛОТОВ ---
 
 // =====================================================================
 // Снимок аккаунта (аватар/баланс/непрочитанные) для вкладки мультиаккаунтов.
 //
-// Раньше для этого ВРЕМЕННО ПОДМЕНЯЛАСЬ живая кука golden_key в браузере. Пока
-// шёл запрос, все остальные запросы (открытые вкладки FunPay, автоответчик,
-// автоподнятие) уходили под ЧУЖИМ аккаунтом, а ответ FunPay перезаписывал
-// PHPSESSID/golden_seal - после «возврата» ключ и seal принадлежали разным
-// аккаунтам, и FunPay мог сбросить сессию. Плюс возвращённая кука теряла HttpOnly.
-//
-// Теперь запрос изолирован: fetch с credentials:'omit' (браузер не прикладывает
-// и не сохраняет НИ ОДНОЙ куки), а нужный golden_key подставляется session-правилом
-// declarativeNetRequest ровно для этого одного URL (уникальный nonce) и сразу удаляется.
-// Живая сессия пользователя не трогается вообще.
+// Раньше для снимка ЧУЖОГО аккаунта временно подменялась живая кука golden_key:
+// пока шёл запрос, все остальные запросы (открытые вкладки, автоответчик,
+// автоподнятие) уходили под чужим аккаунтом, ответ FunPay перезаписывал
+// PHPSESSID/golden_seal, а «возвращённая» кука теряла HttpOnly - сессии путались.
+// Живая сессия теперь не подменяется никогда:
+//   • текущий аккаунт - обычный запрос его же сессией;
+//   • другой аккаунт - изолированный запрос: fetch с credentials:'omit' (браузер
+//     не прикладывает и не сохраняет ни одной куки), а нужный golden_key
+//     подставляет одноразовое session-правило declarativeNetRequest. Работает,
+//     только если у сборки есть разрешение declarativeNetRequestWithHostAccess
+//     (Firefox). Без него (Chrome) снимок другого аккаунта не делается: вкладка
+//     «Аккаунты» показывает его последние значения до переключения на него.
 // =====================================================================
 let _fptSnapChain = Promise.resolve();
 let _fptSnapRuleSeq = 0;
 
-async function fptIsolatedFetchHome(key) {
+function fptCanIsolatedFetch() {
+    return !!(chrome.declarativeNetRequest && chrome.declarativeNetRequest.updateSessionRules);
+}
+
+async function fptIsolatedFetchHome(key, path = '/') {
     const nonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-    const url = `https://funpay.com/?fpt_snap=${nonce}`;
+    const url = `https://funpay.com${path}?fpt_snap=${nonce}`;
     const ruleId = 900000 + (++_fptSnapRuleSeq % 90000);
     await chrome.declarativeNetRequest.updateSessionRules({
         removeRuleIds: [ruleId],
@@ -1323,11 +1749,26 @@ function fptSnapshotForKey(key) {
     const run = async () => {
         let current = null;
         try { current = await chrome.cookies.get({ url: 'https://funpay.com', name: 'golden_key' }); } catch (_) {}
+        const isCurrent = !!current && current.value === key;
+        if (!isCurrent && !fptCanIsolatedFetch()) return null;
         try {
-            const html = (current && current.value === key)
+            // имя, аватар, баланс и блокировка - из FunPay API (GET /api/account/get);
+            // главная страница нужна только для счётчика непрочитанных
+            let acc = null;
+            try {
+                acc = isCurrent ? await apiGetAccount({ fresh: true }) : JSON.parse(await fptIsolatedFetchHome(key, '/api/account/get')).data;
+            } catch (_) {}
+            const html = isCurrent
                 ? await (await fetch('https://funpay.com/', { credentials: 'include', cache: 'no-store' })).text()
                 : await fptIsolatedFetchHome(key);
-            return await parseHtmlViaOffscreen(html, 'parseAccountSnapshot');
+            const snap = (await parseHtmlViaOffscreen(html, 'parseAccountSnapshot')) || {};
+            if (acc && acc.username) {
+                snap.username = acc.username; snap.loggedIn = true;
+                if (acc.avatar && acc.avatar.small_url) snap.avatar = acc.avatar.small_url;
+                const bal = accountBalanceText(acc); if (bal) snap.balance = bal;
+                snap.banned = !!acc.banned; snap.userId = acc.user_id;
+            }
+            return snap;
         } catch (e) {
             console.warn('FP Tools: снимок аккаунта не получен:', e && e.message);
             return null;
@@ -1460,25 +1901,41 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     // 3.0: send plain text to a chat in the background (used for ordered template parts).
+    // Текст шаблона с картинкой раньше молча терялся: при устаревшем csrf FunPay отвечал 400,
+    // картинка повторялась со свежей авторизацией и уходила, а текст нет. Теперь у текста
+    // тот же повтор, что у картинки, и ошибка возвращается вызывающему.
     if (request.action === 'fptSendChatText') {
         (async () => {
-            try {
-                const auth = await getAuthDetailsForBackground();
+            async function attempt(force) {
+                const auth = await getAuthDetailsForBackground(force);
                 if (!auth.golden_key || !auth.csrf_token) throw new Error('Нет авторизации.');
+                if (force) { try { await refreshGoldenSealOnce(); } catch (_) {} }
                 const payload = {
-                    objects: JSON.stringify([{ type: 'chat_node', id: request.chatId, tag: '00000000', data: { node: request.chatId, last_message: -1, content: '' } }]),
+                    objects: '[]',
                     request: JSON.stringify({ action: 'chat_message', data: { node: request.chatId, last_message: -1, content: request.text } }),
                     csrf_token: auth.csrf_token
                 };
-                const res = await fetch('https://funpay.com/runner/', {
+                const res = await fetchWithTimeout('https://funpay.com/runner/', {
                     method: 'POST',
                     credentials: 'include',
                     headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest' },
                     body: new URLSearchParams(payload)
-                });
+                }, 25000);
+                if (res.status === 400 || res.status === 428) return { retry: true };
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const json = await res.json().catch(() => null);
-                if (json?.error) throw new Error(json.error);
-                sendResponse({ ok: res.ok });
+                const err = json?.error || json?.response?.error;
+                if (err) {
+                    if (/csrf|обнов|refresh/i.test(String(err))) return { retry: true };
+                    throw new Error(String(err));
+                }
+                return { ok: true };
+            }
+            try {
+                let r = await attempt(false);
+                if (r.retry) r = await attempt(true);
+                if (r.retry) throw new Error('FunPay не принял сообщение, обновите страницу');
+                sendResponse({ ok: true });
             } catch (e) {
                 sendResponse({ ok: false, error: e.message });
             }
@@ -1520,9 +1977,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             const file = String(request.file || '');
             if (!/^(frames|banners)\/[a-z0-9_]+\.webp$/.test(file)) return sendResponse({ success: false });
             const sources = [
-                `https://funpay.tools/decor/${file}`,
-                `https://raw.githubusercontent.com/XaviersDev/FunPayTools-Site/main/decor/${file}`,
                 `https://cdn.jsdelivr.net/gh/XaviersDev/FunPayTools-Site@main/decor/${file}`,
+                `https://raw.githubusercontent.com/XaviersDev/FunPayTools-Site/main/decor/${file}`,
+                `https://funpay.tools/decor/${file}`,
             ];
             for (const url of sources) {
                 try {
@@ -1532,6 +1989,26 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     let bin = '';
                     for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
                     return sendResponse({ success: true, data: 'data:image/webp;base64,' + btoa(bin) });
+                } catch (_) {}
+            }
+            sendResponse({ success: false });
+        })();
+        return true;
+    }
+    // Каталог рамок и баннеров: новые появляются без обновления расширения
+    if (request.action === 'fetchDecorCatalog') {
+        (async () => {
+            const bust = Date.now() + '_' + Math.random().toString(36).slice(2);
+            const sources = [
+                `https://raw.githubusercontent.com/XaviersDev/FunPayTools-Site/main/decor/catalog.json?t=${bust}`,
+                `https://cdn.jsdelivr.net/gh/XaviersDev/FunPayTools-Site@main/decor/catalog.json?t=${bust}`,
+            ];
+            for (const url of sources) {
+                try {
+                    const res = await fetch(url, { cache: 'no-store' });
+                    if (!res.ok) continue;
+                    const data = await res.json();
+                    if (data && typeof data === 'object' && Array.isArray(data.frames)) return sendResponse({ success: true, data });
                 } catch (_) {}
             }
             sendResponse({ success: false });
@@ -1740,12 +2217,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 const offerId = request.offerId;
                 if (!offerId) throw new Error('Не передан ID лота.');
 
-                const ck = { 'Cookie': `golden_key=${auth.golden_key}` };
+                // Язык страницы задаёт адрес: без префикса русский, /en/ английский. С заголовком
+                // X-Requested-With сайт не перенаправляет на язык аккаунта, и язык аккаунта не меняется.
+                const ck = { 'X-Requested-With': 'XMLHttpRequest' };
 
-                // 1) ФОРСИРУЕМ РУССКИЙ язык для сбора названий и описаний
+                // 1) русская версия: названия и описания
                 let ruResp;
                 try {
-                    ruResp = await fptFetchResilient(`https://funpay.com/lots/offer?id=${offerId}&setlocale=ru`, { headers: ck });
+                    ruResp = await fptFetchResilient(`https://funpay.com/lots/offer?id=${offerId}`, { headers: ck, credentials: 'include' });
                 } catch (_) {
                     throw new Error('FunPay не отвечает (похоже, временные неполадки сайта — 502/таймаут). Попробуйте ещё раз через минуту.');
                 }
@@ -1758,17 +2237,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
                 let en = null;
                 try {
-                    // ФОРСИРУЕМ АНГЛИЙСКИЙ язык для сбора атрибутов для формы
-                    const enResp = await fetch(`https://funpay.com/lots/offer?id=${offerId}&setlocale=en`, { headers: ck });
+                    // английская версия: атрибуты для формы
+                    const enResp = await fetch(`https://funpay.com/en/lots/offer?id=${offerId}`, { headers: ck, credentials: 'include' });
                     if (enResp.ok) {
                         const enHtml = await enResp.text();
                         en = await parseHtmlViaOffscreen(enHtml, 'parsePublicLotForClone');
                         if (en && en.notFound) en = null;
                     }
                 } catch (_) { /* en необязателен */ }
-
-                // ВОЗВРАЩАЕМ РУССКИЙ ЯЗЫК НА АККАУНТ, чтобы не сломать юзеру сайт
-                await fetch(`https://funpay.com/?setlocale=ru`, { headers: ck });
 
                 // Цена.
                 // 1) ЛУЧШИЙ источник: data-factors на странице покупки (цена продавца нетто).
@@ -1785,7 +2261,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 // 2) Иначе — цена из списка лотов продавца (это цена ПОКУПАТЕЛЯ, нужен пересчёт).
                 if (!rawPrice && ru.sellerId) {
                     try {
-                        const upResp = await fetch(`https://funpay.com/users/${ru.sellerId}/`, { headers: ck });
+                        const upResp = await fetch(`https://funpay.com/users/${ru.sellerId}/`, { headers: ck, credentials: 'include' });
                         if (upResp.ok) {
                             const upHtml = await upResp.text();
                             const pr = await parseHtmlViaOffscreen(upHtml, 'parseSellerLotPrice', { offerId });
@@ -1796,11 +2272,12 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
                 // 3) FALLBACK для СВОИХ лотов: цена из формы offerEdit (input[name=price]) —
                 //    это тоже цена продавца нетто. И заодно точный node_id формы.
-                if (!rawPrice || true) { // всегда пробуем offerEdit ради точного node_id
+                // форма редактирования открывается только у своих лотов: у чужого это лишний запрос
+                if (ru.sellerId && auth.userId && String(ru.sellerId) === String(auth.userId)) {
                     try {
                         const edResp = await fptFetchResilient(
-                            `https://funpay.com/lots/offerEdit?offer=${offerId}&location=offer&setlocale=ru`,
-                            { headers: ck });
+                            `https://funpay.com/lots/offerEdit?offer=${offerId}&location=offer`,
+                            { headers: ck, credentials: 'include' });
                         if (edResp.ok) {
                             const edHtml = await edResp.text();
                             const pr = await parseHtmlViaOffscreen(edHtml, 'parseOfferEditPrice');
@@ -1994,6 +2471,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 if (request.location) payload.location = request.location;
 
                 const body = new URLSearchParams(payload);
+                await offerCreateGap();
                 // POST в EN-локали - ровно как в плагине: method("post", "lots/offerSave", ..., locale="en")
                 let response;
                 try {
@@ -2184,81 +2662,28 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
 
     if (request.action === 'startLotImport') {
-        (async () => {
-            const importProcess = {
-                name: request.fileName || `Импорт от ${new Date().toLocaleString()}`,
-                state: 'running', // 'running', 'postponed'
-                lots: request.lots.map(lot => ({ ...lot, status: 'pending', retries: 0, error: null })),
-                currentIndex: 0
-            };
-            await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: importProcess });
-            sendResponse({ success: true });
-            processNextLotImport();
-        })();
+        importStart(request.lots || [], request.fileName, request.gapSec)
+            .then(() => sendResponse({ success: true }))
+            .catch((e) => sendResponse({ success: false, error: e.message }));
         return true;
     }
-
-    if (request.action === 'resumeLotImport') {
-        (async () => {
-             const { [IMPORT_PROCESS_KEY]: process } = await chrome.storage.local.get(IMPORT_PROCESS_KEY);
-             if (process) {
-                process.state = 'running'; // Меняем статус на "в процессе"
-                // Сбрасываем счетчик попыток для всех лотов с ошибками
-                process.lots.forEach(lot => {
-                    if (lot.status === 'error') {
-                        lot.retries = 0;
-                        lot.status = 'pending';
-                    }
-                });
-                await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: process });
-                sendResponse({ success: true });
-                processNextLotImport(); // Запускаем процесс
-             } else {
-                sendResponse({ success: false, error: 'Процесс импорта не найден.' });
-             }
-        })();
+    if (request.action === 'getLotImportState') {
+        importFullState().then((d) => sendResponse({ success: true, data: d })).catch((e) => sendResponse({ success: false, error: e.message }));
         return true;
     }
-
+    if (request.action === 'getLotImportRest') {
+        importRest(request.which).then((d) => sendResponse({ success: true, data: d })).catch((e) => sendResponse({ success: false, error: e.message }));
+        return true;
+    }
+    const IMPORT_CMDS = { pauseLotImport: 'pause', resumeLotImport: 'resume', retryLotImportErrors: 'retryErrors',
+        postponeLotImport: 'postpone', skipLotImportItem: 'skip', setLotImportGap: 'gap' };
+    if (IMPORT_CMDS[request.action]) {
+        importControl(IMPORT_CMDS[request.action], request.index != null ? request.index : request.gapSec)
+            .then((r) => sendResponse(r)).catch((e) => sendResponse({ success: false, error: e.message }));
+        return true;
+    }
     if (request.action === 'cancelLotImport') {
-        chrome.storage.local.remove(IMPORT_PROCESS_KEY).then(() => sendResponse({success: true}));
-        return true;
-    }
-
-    if (request.action === 'postponeLotImport') {
-        (async () => {
-            const { [IMPORT_PROCESS_KEY]: process } = await chrome.storage.local.get(IMPORT_PROCESS_KEY);
-            if (process) {
-                process.state = 'postponed';
-                await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: process });
-                sendResponse({ success: true });
-            } else {
-                sendResponse({ success: false, error: 'Процесс для откладывания не найден.' });
-            }
-        })();
-        return true;
-    }
-
-    if (request.action === 'skipLotImportItem') {
-        (async () => {
-            const { [IMPORT_PROCESS_KEY]: process } = await chrome.storage.local.get(IMPORT_PROCESS_KEY);
-            if (process && process.lots[request.index]) {
-                const lot = process.lots[request.index];
-                lot.status = 'skipped';
-                lot.error = 'Пропущено пользователем';
-                await chrome.storage.local.set({ [IMPORT_PROCESS_KEY]: process });
-                sendImportProgressUpdate(process);
-                
-                // Если пропущенный лот был текущим, немедленно запускаем следующий
-                if (process.currentIndex === request.index) {
-                    processNextLotImport();
-                }
-
-                sendResponse({ success: true });
-            } else {
-                sendResponse({ success: false, error: 'Лот для пропуска не найден.' });
-            }
-        })();
+        impClear().then(() => sendResponse({ success: true }));
         return true;
     }
     // --- КОНЕЦ ИЗМЕНЕННОГО БЛОКА ---
@@ -2335,6 +2760,70 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     }
     
     // SALES STATS HANDLERS
+    // ── Итоги года: данные для карточек ──────────────────────────────────────
+    // Перед подсчётом дотягиваем историю заказов тем же сбором, что и статистика,
+    // чтобы итоги не посчитались по неполной базе.
+    if (request.action === 'fptWrappedPrepare') {
+        (async () => {
+            try {
+                // Долгий сбор не держим в одном сообщении: запускаем цикл и отвечаем pending, страница опрашивает.
+                if (_salesCycleRunning) { sendResponse({ success: true, pending: true }); return; }
+                if (request.kick) { runSalesUpdateCycle(); sendResponse({ success: true, pending: true }); return; }
+                const all = await FPTSalesDB.getAllAsArray();
+                const from = Date.UTC(2025, 0, 1) - 3 * 3600 * 1000;
+                let oldest = Infinity;
+                const orders = [];
+                for (const o of all) {
+                    if (!o) continue;
+                    const d = Number(o.orderDate) || 0;
+                    if (d && d < oldest) oldest = d;
+                    if (d >= from) orders.push({ id: o.orderId, d, p: Number(o.price) || 0, c: o.currency, s: o.orderStatus, b: o.buyerId || 0, bn: o.buyerUsername || '', cat: o.subcategoryName || '' });
+                }
+                const historyComplete = !!(await FPTSalesDB.getMeta('historyComplete'));
+                let account = null;
+                try { account = await apiGetAccount({ fresh: true }); } catch (_) {}
+                let rates = null;
+                try { rates = await fptGetRates(); } catch (_) {}
+                sendResponse({ success: true, orders, total: all.length, oldest: Number.isFinite(oldest) ? oldest : null, historyComplete, account: account ? { user_id: account.user_id, username: account.username, avatar: account.avatar, currency: account.currency } : null, rates });
+            } catch (e) {
+                sendResponse({ success: false, error: e && e.message });
+            }
+        })();
+        return true;
+    }
+    if (request.action === 'fptImageData') {
+        (async () => {
+            try {
+                const u = new URL(String(request.url || ''));
+                if (u.protocol !== 'https:' || !/(^|\.)(funpay\.com|sfunpay\.com)$/.test(u.hostname)) throw new Error('host');
+                const r = await fetch(u.href, { credentials: 'omit', cache: 'force-cache' });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                const buf = new Uint8Array(await r.arrayBuffer());
+                if (buf.length > 3 * 1024 * 1024) throw new Error('too big');
+                let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+                sendResponse({ success: true, dataUrl: `data:${r.headers.get('content-type') || 'image/jpeg'};base64,${btoa(bin)}` });
+            } catch (e) {
+                sendResponse({ success: false, error: e && e.message });
+            }
+        })();
+        return true;
+    }
+    if (request.action === 'fptUserAvatar') {
+        (async () => {
+            try {
+                const id = parseInt(request.userId, 10);
+                if (!(id > 0)) throw new Error('id');
+                const html = await (await fetch(`https://funpay.com/users/${id}/`, { credentials: 'include', cache: 'no-store' })).text();
+                const m = html.match(/class="avatar-photo"[^>]*style="[^"]*url\(([^)]+)\)/) || html.match(/avatar-photo[^>]*url\(([^)]+)\)/);
+                let url = m ? m[1].replace(/&#0?39;|&quot;/g, '').replace(/^\s*['"]?|['"]?\s*$/g, '') : '';
+                if (url && url.startsWith('/')) url = 'https://funpay.com' + url;
+                sendResponse({ success: true, url: /\/img\/layout\/avatar\.png/.test(url) ? '' : url });
+            } catch (e) {
+                sendResponse({ success: false, error: e && e.message });
+            }
+        })();
+        return true;
+    }
     if (request.action === 'getSalesOrders') {
         (async () => {
             try {
@@ -2366,6 +2855,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'resetSalesStorage') {
         (async () => {
             try {
+                if (_salesCycleRunning) await stopCycle(() => _salesCycleRunning, (v) => { _salesAbort = v; });
                 await FPTSalesDB.clearAll();
                 await FPTSalesDB.setMeta('migratedFromLocal', true); // не тянуть старьё обратно
                 await chrome.storage.local.remove([
@@ -2409,6 +2899,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'resetPurchasesStorage') {
         (async () => {
             try {
+                if (_purchasesCycleRunning) await stopCycle(() => _purchasesCycleRunning, (v) => { _purchasesAbort = v; });
                 await FPTPurchasesDB.clearAll();
                 await chrome.storage.local.remove(['fpToolsPurchasesLastUpdate']);
                 sendResponse({ success: true });
@@ -2462,6 +2953,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 
     // IMPORT & GLOBAL SEARCH HANDLERS
+    if (request.action === 'parseUserLotsHtml') {
+        parseHtmlViaOffscreen(String(request.html || ''), 'parseUserLotsList').then(sendResponse, () => sendResponse(null));
+        return true;
+    }
     if (request.action === 'getUserLotsList') {
         (async () => {
             try {
@@ -2520,14 +3015,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 const phpCookie = await chrome.cookies.get({ url: 'https://funpay.com', name: 'PHPSESSID' });
                 if (!gkCookie) { sendResponse({ success: false, error: 'Не авторизован на FunPay' }); return; }
                 const baseCookie = `golden_key=${gkCookie.value}${phpCookie ? '; PHPSESSID=' + phpCookie.value : ''}`;
-                const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
                 const supportBase = 'https://support.funpay.com';
 
                 async function sfetch(url, opts = {}) {
                     // SSO: first go through funpay.com/support/sso to get support session cookies
                     const resp = await fetch(url, {
                         ...opts,
-                        headers: { ...(opts.headers || {}), 'Cookie': baseCookie, 'User-Agent': ua }
+                        headers: { ...(opts.headers || {}), 'Cookie': baseCookie }
                     });
                     return resp;
                 }
@@ -2536,22 +3030,49 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     // For support.funpay.com we need to do SSO first to get the session
                     const ssoResp = await fetch('https://funpay.com/support/sso?return_to=' + encodeURIComponent(url.replace(supportBase, '')), {
                         redirect: 'follow',
-                        headers: { 'Cookie': baseCookie, 'User-Agent': ua }
+                        headers: { 'Cookie': baseCookie }
                     });
                     // The SSO sets a cookie on support.funpay.com - but we can't read cross-domain cookies
                     // Instead use the direct URL with the same golden_key (funpay SSO shares session)
                     const finalResp = await fetch(url, {
                         ...opts,
-                        headers: { ...(opts.headers || {}), 'Cookie': baseCookie, 'User-Agent': ua }
+                        headers: { ...(opts.headers || {}), 'Cookie': baseCookie }
                     });
                     return finalResp;
                 }
 
                 if (request.action === 'getUnconfirmedOrders') {
-                    const r = await sfetch('https://funpay.com/orders/trade?state=paid');
-                    const html = await r.text();
-                    const ids = await parseHtmlViaOffscreen(html, 'parseOrdersPage');
-                    sendResponse({ success: true, orderIds: (ids || []).slice(0, request.maxOrders || 5) });
+                    // Раньше бралась только первая страница и все заказы подряд, без учёта возраста.
+                    // Теперь: все страницы оплаченных заказов, только старше порога, сначала самые старые.
+                    const ageMin = Math.max(1, parseInt(request.ageHours, 10) || 24) * 60;
+                    const max = Math.min(20, Math.max(1, parseInt(request.maxOrders, 10) || 5));
+                    const all = new Map();
+                    let next = null;
+                    for (let page = 0; page < 10; page++) {
+                        const r = next
+                            ? await sfetch('https://funpay.com/orders/trade', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+                                body: new URLSearchParams({ state: 'paid', continue: next }).toString()
+                            })
+                            : await sfetch('https://funpay.com/orders/trade?state=paid');
+                        if (!r.ok) break;
+                        const res = await parseHtmlViaOffscreen(await r.text(), 'parseUnconfirmedOrders');
+                        (res?.orders || []).forEach(o => { if (!all.has(o.id)) all.set(o.id, o); });
+                        if (!res?.next || res.next === next) break;
+                        next = res.next;
+                        await new Promise(r => setTimeout(r, 400));
+                    }
+                    // FunPay запомнил фильтр "Оплачен": сбрасываем, иначе он мешает статистике и списку заказов
+                    try { await sfetch('https://funpay.com/orders/trade?id=&buyer=&state=&game='); } catch (_) {}
+                    const list = [...all.values()];
+                    const old = list.filter(o => o.ageMin != null && o.ageMin >= ageMin).sort((a, b) => b.ageMin - a.ageMin);
+                    sendResponse({
+                        success: true,
+                        orderIds: old.slice(0, max).map(o => o.id),
+                        totalUnconfirmed: list.length,
+                        olderCount: old.length
+                    });
                     return;
                 }
 
@@ -2627,7 +3148,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     params.set('ticket[_token]', token);
                     const createResp = await fetch(`${supportBase}/tickets/create/${categoryId}`, {
                         method: 'POST',
-                        headers: { 'Cookie': baseCookie, 'User-Agent': ua, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json', 'Referer': `${supportBase}/tickets/new/${categoryId}` },
+                        headers: { 'Cookie': baseCookie, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json', 'Referer': `${supportBase}/tickets/new/${categoryId}` },
                         body: params.toString()
                     });
                     const body = await createResp.text();
@@ -2645,7 +3166,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
                 if (request.action === 'supportGetTicketDetails') {
                     const r = await fetch(`${supportBase}/tickets/${request.ticketId}`, {
-                        headers: { 'Cookie': baseCookie, 'User-Agent': ua }
+                        headers: { 'Cookie': baseCookie }
                     });
                     const html = await r.text();
                     const details = await parseHtmlViaOffscreen(html, 'parseTicketDetails');
@@ -2661,7 +3182,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     params.set('add_comment[_token]', token);
                     const r = await fetch(`${supportBase}/tickets/${ticketId}/comments/create`, {
                         method: 'POST',
-                        headers: { 'Cookie': baseCookie, 'User-Agent': ua, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json', 'Referer': `${supportBase}/tickets/${ticketId}` },
+                        headers: { 'Cookie': baseCookie, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json', 'Referer': `${supportBase}/tickets/${ticketId}` },
                         body: params.toString()
                     });
                     if (!r.ok) {
@@ -2677,7 +3198,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     const { ticketId } = request;
                     // Get token from ticket page
                     const pageResp = await fetch(`${supportBase}/tickets/${ticketId}`, {
-                        headers: { 'Cookie': baseCookie, 'User-Agent': ua }
+                        headers: { 'Cookie': baseCookie }
                     });
                     const pageHtml = await pageResp.text();
                     // Parse token: try close_ticket[_token] input, fallback to data-app-config csrfToken
@@ -2693,7 +3214,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                     if (!token) { sendResponse({ success: false, error: 'Не удалось получить токен' }); return; }
                     const closeResp = await fetch(`${supportBase}/tickets/${ticketId}/close`, {
                         method: 'POST',
-                        headers: { 'Cookie': baseCookie, 'User-Agent': ua, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+                        headers: { 'Cookie': baseCookie, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
                         body: new URLSearchParams({ csrf_token: token }).toString()
                     });
                     sendResponse({ success: closeResp.ok });
@@ -2730,12 +3251,17 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (alarm.name === ENGINE_HEARTBEAT_ALARM) {
         await onHeartbeat();
     }
+    if (alarm.name === IMPORT_ALARM) {
+        processNextLotImport();
+    }
     if (alarm.name === 'fpToolsAutoRestore') {
-        // Notify all FunPay tabs to check and restore/disable lots
-        const tabs = await chrome.tabs.query({ url: "https://funpay.com/*" });
-        tabs.forEach(tab => {
-            chrome.tabs.sendMessage(tab.id, { action: 'fpToolsCheckRestoreLots' }).catch(() => {});
-        });
+        // Проверку делает одна вкладка, а не все открытые сразу (каждая грузила бы профиль)
+        const tabs = (await chrome.tabs.query({ url: "https://funpay.com/*" })).filter(t => !t.discarded);
+        tabs.sort((a, b) => (b.active - a.active) || ((b.lastAccessed || 0) - (a.lastAccessed || 0)));
+        for (const tab of tabs) {
+            try { await chrome.tabs.sendMessage(tab.id, { action: 'fpToolsCheckRestoreLots' }); break; }
+            catch (_) {}
+        }
     }
 });
 
@@ -2744,7 +3270,7 @@ function setupInitialAlarms() {
     // fpToolsAutoRestore после перезапуска браузера не создавался никогда.
     chrome.storage.local.get(['autoBumpEnabled', 'fpToolsDiscord', 'fpToolsAutoReplies', 'fpToolsAutoRestoreEnabled', 'fpToolsAutoDisableEnabled'], (settings) => {
         if (settings.autoBumpEnabled) {
-            runScheduledBump();
+            restoreBumpAlarm();
         }
         // 3.0: Periodic lot restore/disable check (every 5 minutes)
         const AUTO_RESTORE_ALARM = 'fpToolsAutoRestore';

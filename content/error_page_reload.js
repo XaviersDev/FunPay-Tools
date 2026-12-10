@@ -1,8 +1,9 @@
 // content/error_page_reload.js
 // FIX 2.9.0: когда FunPay отдаёт страницу ошибки nginx (502 Bad Gateway, 503, 504)
 // или 429 (Too Many Requests), показываем аккуратную заглушку с таймером и
-// "Подождите..." и сами перезагружаем страницу через 3.5 секунды, вместо голой
-// чёрно-белой ошибки nginx.
+// "Подождите..." и сами перезагружаем страницу, вместо голой чёрно-белой ошибки nginx.
+// Паузы растут (10, 20, 40 с), а автоматических попыток не больше трёх подряд: частые
+// перезагрузки при 429 только продлевают ограничение.
 (function () {
     // Признаки страницы-ошибки nginx/FunPay. Они очень компактные: <h1>NNN ...</h1>
     // + "nginx", без обычной разметки FunPay (нет navbar/app-config).
@@ -39,8 +40,22 @@
         return m ? m[1] : null;
     }
 
+    const TRIES_KEY = 'fptErrReloadTries';
+    const DELAYS = [10000, 20000, 40000];
+
+    function triesSoFar() {
+        try {
+            const v = JSON.parse(sessionStorage.getItem(TRIES_KEY) || 'null');
+            // счётчик живёт 5 минут: потом считаем, что это новая ошибка
+            return v && Date.now() - v.at < 5 * 60 * 1000 ? v.n : 0;
+        } catch (_) { return 0; }
+    }
+    function saveTries(n) { try { sessionStorage.setItem(TRIES_KEY, JSON.stringify({ n, at: Date.now() })); } catch (_) {} }
+
     function showWaitOverlay(code) {
-        const RELOAD_MS = 3500;
+        const tries = triesSoFar();
+        const auto = tries < DELAYS.length;
+        const RELOAD_MS = auto ? DELAYS[tries] : 0;
         const codeText = code === '429'
             ? 'Слишком много запросов'
             : 'FunPay временно недоступен';
@@ -59,9 +74,9 @@
                     animation:fptErrSpin .9s linear infinite;"></div>
                 <div style="font-size:21px;font-weight:600;letter-spacing:.2px;">Подождите...</div>
                 <div style="font-size:14px;color:#9a9db4;text-align:center;max-width:320px;line-height:1.5;">
-                    ${codeText}${code ? ` (${code})` : ''}.<br>Страница обновится автоматически.
+                    ${codeText}${code ? ` (${code})` : ''}.<br>${auto ? `Страница обновится через ${Math.round(RELOAD_MS / 1000)} секунд.` : 'Попробуйте обновить страницу чуть позже.'}
                 </div>
-                <div style="width:220px;height:4px;background:rgba(255,255,255,.08);border-radius:3px;overflow:hidden;">
+                <div style="width:220px;height:4px;background:rgba(255,255,255,.08);border-radius:3px;overflow:hidden;${auto ? '' : 'display:none;'}">
                     <div id="fpt-err-bar" style="height:100%;width:0;background:#1b75bb;border-radius:3px;
                         transition:width ${RELOAD_MS}ms linear;"></div>
                 </div>
@@ -79,15 +94,16 @@
             if (bar) bar.style.width = '100%';
         });
 
-        const reload = () => location.reload();
         const btn = document.getElementById('fpt-err-now');
-        if (btn) btn.addEventListener('click', reload);
-        setTimeout(reload, RELOAD_MS);
+        if (btn) btn.addEventListener('click', () => { saveTries(0); location.reload(); });
+        if (auto) setTimeout(() => { saveTries(tries + 1); location.reload(); }, RELOAD_MS);
     }
 
     function run() {
         if (looksLikeErrorPage()) {
             showWaitOverlay(detectCode());
+        } else {
+            try { sessionStorage.removeItem(TRIES_KEY); } catch (_) {}
         }
     }
 

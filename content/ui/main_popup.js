@@ -26,25 +26,6 @@ function getModalOverlaysHTML() {
                 </div>
             </div>
         </div>
-        <div class="fp-tools-modal-overlay" id="lot-io-import-progress-modal" style="display: none;">
-            <div class="fp-tools-modal-content">
-                <div class="fp-tools-modal-header">
-                    <h3>Прогресс импорта</h3>
-                </div>
-                <div class="fp-tools-modal-body">
-                    <div id="lot-io-progress-summary">Подготовка...</div>
-                    <div class="lot-io-progress-list"></div>
-                </div>
-                <div class="fp-tools-modal-footer">
-                    <button id="lot-io-continue-btn" class="btn" style="display:none;">Продолжить</button>
-                    <button id="lot-io-cancel-btn" class="btn btn-default">Отменить</button>
-                    <div id="lot-io-postpone-controls">
-                        <p>Отложите прогресс на завтра, если сейчас не работает.</p>
-                        <button id="lot-io-postpone-btn" class="btn btn-default">Отложить</button>
-                    </div>
-                </div>
-            </div>
-        </div>
     `;
 }
 
@@ -96,6 +77,7 @@ function createMainPopup() {
                 </div>
                 <ul>
                     <li data-page="account" class="fpt-nav-account"><a><span class="nav-icon material-symbols-rounded">account_circle</span><span>Аккаунт</span><span class="fpt-new-badge" hidden>NEW!</span></a></li>
+                    <li data-page="wrapped" class="fpt-nav-wrapped"><a><span class="nav-icon material-symbols-rounded">celebration</span><span>Итоги 2026</span></a></li>
                     <li class="fp-nav-divider">Основное</li>
                     <li data-page="general" class="active"><a><span class="nav-icon material-symbols-rounded">settings</span><span>Общие</span></a></li>
                     <li data-page="accounts"><a><span class="nav-icon material-symbols-rounded">group</span><span>Аккаунты</span></a></li>
@@ -114,6 +96,7 @@ function createMainPopup() {
                     <li data-page="auto_delivery"><a><span class="nav-icon material-symbols-rounded">bolt</span><span>Авто-выдача</span></a></li>
                     <li class="fp-nav-divider">Торговля</li>
                     <li data-page="lot_io"><a><span class="nav-icon material-symbols-rounded">inventory_2</span><span>Лоты</span></a></li>
+                    <li data-page="favorites"><a><span class="nav-icon material-symbols-rounded">star</span><span>Избранное</span></a></li>
                     <li data-page="autobump"><a><span class="nav-icon material-symbols-rounded">rocket_launch</span><span>Авто-поднятие</span></a></li>
                     <li data-page="ai_audit"><a><span class="nav-icon material-symbols-rounded">search_insights</span><span>ИИ-аудит</span></a></li>
                     <li data-page="blacklist"><a><span class="nav-icon material-symbols-rounded">block</span><span>Чёрный список</span></a></li>
@@ -131,6 +114,7 @@ function createMainPopup() {
             </nav>
             <main class="fp-tools-content">
                 <div class="fp-tools-page-content" data-page="account"><div id="fptAccountRoot"></div></div>
+                <div class="fp-tools-page-content" data-page="wrapped"><div id="fptWrappedRoot"></div></div>
                 <div class="fp-tools-page-content active" data-page="general">
                     <h3>Общие настройки</h3>
                     <div class="checkbox-label-inline">
@@ -140,6 +124,10 @@ function createMainPopup() {
                     <div class="checkbox-label-inline">
                         <input type="checkbox" id="showFinanceStatsCheckbox">
                         <label for="showFinanceStatsCheckbox" style="margin-bottom:0;"><span>Показывать статистику финансов в «Финансы»</span></label>
+                    </div>
+                    <div class="checkbox-label-inline">
+                        <input type="checkbox" id="fptShowHoldCheckbox">
+                        <label for="fptShowHoldCheckbox" style="margin-bottom:0;"><span>Показывать холд 48 часов в "Финансах"</span></label>
                     </div>
                     <div class="checkbox-label-inline">
                         <input type="checkbox" id="hideBalanceCheckbox">
@@ -724,12 +712,15 @@ function createMainPopup() {
                     <p class="template-info">Заметки видны только тебе. Добавляй их через ПКМ по лоту (в профиле, на странице лота) или прямо в чате с покупателем. Здесь — все заметки сразу, даже к удалённым лотам.</p>
                     <button id="fp-open-notes-btn" class="btn btn-default" style="width:auto;padding:8px 16px;"><span class="material-symbols-rounded" style="font-size:16px;vertical-align:-3px;margin-right:5px;">sticky_note_2</span>Открыть все заметки</button>
 
-                    <a href="#" id="convert-cardinal-lots-btn" style="display: block; text-align: center; margin-top: 25px; padding-top: 15px; border-top: 1px solid rgba(255,255,255,0.1); font-size: 13px; color: var(--fptm-muted, #a0a0a0); text-decoration: underline;">Конвертер лотов FunPay Cardinal → FunPay Tools</a>
 
-                    <h4 style="margin-top: 30px;">Незавершённые импорты</h4>
+                    <h4 style="margin-top: 30px;">Текущий импорт</h4>
                     <div id="lot-io-pending-imports-list">
-                        <p class="template-info">Здесь будут отображаться отложенные процессы импорта.</p>
+                        <p class="template-info">Сейчас импорта нет</p>
                     </div>
+                </div>
+                <div class="fp-tools-page-content" data-page="favorites">
+                    <h3>Избранное</h3>
+                    <div id="fptFavoritesRoot"></div>
                 </div>
                 <div class="fp-tools-page-content" data-page="piggy_banks">
                     <h3>Управление копилками</h3>
@@ -1925,6 +1916,7 @@ function setupPopupNavigation() {
                 page.classList.toggle('active', page.dataset.page === pageId);
             });
             if (pageId === 'account') { if (typeof fptInitAccountTab === 'function') fptInitAccountTab(); }
+            if (pageId === 'wrapped') { if (window.fptWrapped) window.fptWrapped.renderTab(); }
             if (pageId === 'epic_nicks') { if (typeof renderEpicPreviews === 'function') renderEpicPreviews(); }
             if (pageId === 'currency_calc') initializeCurrencyCalculator();
             if (pageId === 'notes') { if (typeof initializeNotes === 'function') initializeNotes(); }
@@ -1932,6 +1924,7 @@ function setupPopupNavigation() {
             if (pageId === 'templates') { if (typeof setupTemplateSettingsHandlers === 'function') setupTemplateSettingsHandlers(); }
             if (pageId === 'piggy_banks') { if (typeof renderPiggyBankSettings === 'function') renderPiggyBankSettings(); }
             if (pageId === 'lot_io') { if (typeof initializeLotIO === 'function') initializeLotIO(); }
+            if (pageId === 'favorites') { if (typeof initializeFavoritesTab === 'function') initializeFavoritesTab(); }
             if (pageId === 'auto_review') { if (typeof initializeAutoReviewUI === 'function') initializeAutoReviewUI(); }
             if (pageId === 'needs') { if (typeof initializeNeedsTab === 'function') initializeNeedsTab(); }
             if (pageId === 'slash_commands') { if (typeof initializeSlashCommandsUI === 'function') initializeSlashCommandsUI(); }

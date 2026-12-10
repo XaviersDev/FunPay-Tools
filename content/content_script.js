@@ -16,15 +16,17 @@
 
     function addFpToolsButton() {
         const anchor = document.querySelector('.nav.navbar-nav.navbar-right.logged .user-link[data-toggle="dropdown"]')?.parentElement;
-        if (!anchor || document.getElementById('fpToolsButton')) {
-            return false;
+        // кнопку уже могла поставить navbar_early.js сразу при отрисовке шапки: тогда только подключаем её
+        let button = document.getElementById('fpToolsButton');
+        if (button && button.dataset.fptWired) return true;
+        if (!button) {
+            if (!anchor) return false;
+            const toolsMenu = createElement('li');
+            toolsMenu.innerHTML = `<a style="font-weight: bold; cursor: pointer; user-select: none;" id="fpToolsButton">FP Tools<span></span></a>`;
+            anchor.insertAdjacentElement('afterend', toolsMenu);
+            button = toolsMenu.querySelector('#fpToolsButton');
         }
-
-        const toolsMenu = createElement('li');
-        toolsMenu.innerHTML = `<a style="font-weight: bold; cursor: pointer; user-select: none;" id="fpToolsButton">FP Tools<span></span></a>`;
-        anchor.insertAdjacentElement('afterend', toolsMenu);
-
-        const button = toolsMenu.querySelector('#fpToolsButton');
+        button.dataset.fptWired = '1';
 
         button?.addEventListener('click', async () => {
             // Build the popup on first click (perf: avoids a permanent heavy DOM subtree).
@@ -234,8 +236,10 @@
         }
     }
 
+    // значки Material Icons нужны только в окне FP Tools и редакторе стилей: грузим их при открытии
+    window.fptLoadMaterialIcons = loadGoogleFonts;
+
     async function initializeFpTools() {
-        loadGoogleFonts();
 
         const buttonObserver = new MutationObserver((mutations, obs) => {
             if (addFpToolsButton()) {
@@ -268,6 +272,7 @@
             if (__fpPopupBuilding) return __fpPopupBuilding;
 
             __fpPopupBuilding = (async () => {
+                loadGoogleFonts();
                 const toolsPopup = createMainPopup();
                 document.body.appendChild(toolsPopup);
 
@@ -378,10 +383,6 @@
                     sendResponse({ success: false, error: e.message });
                 }
                 return true;
-            }
-            if (request.action === 'fpToolsCheckRestoreLots') {
-                setTimeout(checkAndRestoreLots, 5000);
-                return false;
             }
         });
     }

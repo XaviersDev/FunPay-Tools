@@ -1017,6 +1017,18 @@
         setBtn(fRefunded, filters.stRefunded);
         if (fSort) fSort.value = filters.sort;
 
+        // Если какие-то статусы скрыты, это должно быть видно сразу: иначе кажется, что
+        // статистика собралась не вся (например, видны только оплаченные заказы).
+        const markHidden = () => {
+            const hidden = !filters.stClosed || !filters.stPaid || (filters.stRefunded !== _defRefunded && !filters.stRefunded);
+            if (filterToggle) {
+                filterToggle.style.color = hidden ? '#f0a040' : '';
+                filterToggle.title = hidden ? 'Часть статусов скрыта фильтром' : 'Фильтры и сортировка';
+            }
+            if (hidden && filterBar) filterBar.style.display = 'flex';
+        };
+        markHidden();
+
         if (filterToggle && !filterToggle.dataset.bound) {
             filterToggle.dataset.bound = '1';
             filterToggle.addEventListener('click', () => {
@@ -1031,6 +1043,7 @@
             filters.stRefunded = fRefunded ? fRefunded.classList.contains('active') : true;
             filters.sort = fSort ? fSort.value : 'date-desc';
             saveFilters();
+            markHidden();
             rerenderActive();
             // обновить и стандартные карточки (их считает ui_enhancements)
             if (typeof window.fptRefreshStatsCards === 'function') {

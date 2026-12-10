@@ -136,7 +136,7 @@
         b.setAttribute('aria-label', 'FP Tools');
         b.title = 'FP Tools';
         b.textContent = 'FP Tools';
-        b.addEventListener('click', (e) => { e.preventDefault(); main.click(); });
+        b.addEventListener('click', (e) => { e.preventDefault(); const m = document.getElementById('fpToolsButton'); if (m) m.click(); });
         header.appendChild(b);
     }
     const mo2 = new MutationObserver(() => { ensureCompactButton(); if (document.getElementById('fpToolsButtonCompact')) mo2.disconnect(); });

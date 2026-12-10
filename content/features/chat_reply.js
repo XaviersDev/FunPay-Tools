@@ -35,7 +35,13 @@
         }[ch]));
     }
 
+    let _enCache = { at: 0, v: false };
     function interlocutorIsEnglish() {
+        if (Date.now() - _enCache.at < 3000) return _enCache.v;
+        _enCache = { at: Date.now(), v: _interlocutorIsEnglish() };
+        return _enCache.v;
+    }
+    function _interlocutorIsEnglish() {
         const items = document.querySelectorAll('.chat-detail-list .param-item, .chat-detail .param-item');
         for (const it of items) {
             const h = it.querySelector('h5');
@@ -571,11 +577,16 @@
         attach();
         attachContactPreviews();
         const root = document.getElementById('content') || document.body;
+        let roT = 0;
         const ro = new MutationObserver(() => {
-            const list = document.querySelector('.chat-message-list');
-            if (list && !list.dataset.fptReplyBound) attach();
-            const cl = document.querySelector('.contact-list');
-            if (cl && !cl.dataset.fptPrevBound) attachContactPreviews();
+            if (roT) return;
+            roT = setTimeout(() => {
+                roT = 0;
+                const list = document.querySelector('.chat-message-list');
+                if (list && !list.dataset.fptReplyBound) attach();
+                const cl = document.querySelector('.contact-list');
+                if (cl && !cl.dataset.fptPrevBound) attachContactPreviews();
+            }, 200);
         });
         try { ro.observe(root, { childList: true, subtree: true }); } catch (_) {}
     }

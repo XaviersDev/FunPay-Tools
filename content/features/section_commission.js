@@ -6,7 +6,8 @@
 (function () {
   'use strict';
 
-  const TEST_PRICE = 100000;
+  // 100 000 FunPay считал только для рублёвых аккаунтов; у продавцов в $ и € расчёт не приходил
+  const TEST_PRICE = 1000;
   const CACHE_TTL = 10 * 60 * 1000;
   const cache = new Map();
 
@@ -50,39 +51,57 @@
     } catch (e) { log('calc error', e && e.message); return null; }
   }
 
+  function normUnit(u) {
+    u = (u == null ? '' : String(u)).trim();
+    return /руб/i.test(u) ? '₽' : u;
+  }
+
+  // Валюта аккаунта: FunPay считает цену покупателя во всех валютах, но только в валюте
+  // самого продавца она равна пробной цене плюс комиссия (в остальных уже есть курс обмена).
+  // Поэтому валюту берём ту, где отношение цены покупателя к пробной от 1 до 2.
   function percentFromCalc(j, testPrice) {
     if (!j) return null;
     const methods = Array.isArray(j.methods) ? j.methods : (Array.isArray(j) ? j : null);
     if (!methods || !methods.length) { log('no methods in response'); return null; }
-    // ВАЖНО: берём только рублёвые методы (unit ₽), иначе min цепляет $/€ (их числа мельче)
-    // и комиссия считается в чужой валюте → бред вроде -98%.
-    const rub = methods.filter((x) => {
-      const u = (x && x.unit ? String(x.unit) : '').trim();
-      return u === '₽' || /руб/i.test(u);
+    const byUnit = {};
+    methods.forEach((x) => {
+      const n = parseMoney(x && (x.price != null ? x.price : x));
+      if (!Number.isFinite(n) || n <= 0) return;
+      const u = normUnit(x && x.unit);
+      if (!(u in byUnit) || n < byUnit[u]) byUnit[u] = n;
     });
-    const pool = rub.length ? rub : methods; // если вдруг рублей нет — что есть
-    const prices = pool
-      .map((x) => parseMoney(x && (x.price != null ? x.price : x)))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    if (!prices.length) { log('no parseable prices'); return null; }
-    const minBuyer = Math.min(...prices);
+    const fits = Object.keys(byUnit).filter((u) => { const r = byUnit[u] / testPrice; return r >= 0.999 && r < 2; });
+    if (!fits.length) { log('no method in seller currency', byUnit); return null; }
+    const unit = fits.includes('₽') ? '₽' : fits[0];
+    const minBuyer = byUnit[unit];
     const percent = (minBuyer / testPrice - 1) * 100;
-    log('minBuyer=', minBuyer, 'testPrice=', testPrice, 'percent=', percent);
-    return percent >= 0 ? percent : 0;
+    log('unit=', unit, 'minBuyer=', minBuyer, 'testPrice=', testPrice, 'percent=', percent);
+    return { percent: percent >= 0 ? percent : 0, unit };
   }
 
   async function getPercent(nodeId) {
+    const c = await getCalc(nodeId);
+    return c ? c.percent : null;
+  }
+
+  async function getCalc(nodeId) {
     const c = cache.get(nodeId);
-    if (c && Date.now() - c.at < CACHE_TTL) return c.percent;
+    if (c && Date.now() - c.at < CACHE_TTL) return c;
     const j = await fetchCalc(nodeId, TEST_PRICE);
-    const percent = percentFromCalc(j, TEST_PRICE);
-    if (percent == null) return null;
-    cache.set(nodeId, { percent, at: Date.now() });
-    return percent;
+    const r = percentFromCalc(j, TEST_PRICE);
+    if (r == null) return null;
+    const entry = { percent: r.percent, unit: r.unit, at: Date.now() };
+    cache.set(nodeId, entry);
+    return entry;
   }
 
   window.FPTCommission = {
     getPercent: getPercent,
+    // валюта аккаунта продавца ($, €, ₽), в которой считаются buyerPrice и sellerNet
+    async unit(nodeId) {
+      const c = await getCalc(nodeId);
+      return c ? c.unit : '₽';
+    },
     async getMultiplier(nodeId) {
       const p = await getPercent(nodeId);
       if (p == null) return null;

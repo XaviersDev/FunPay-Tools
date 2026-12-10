@@ -24,17 +24,23 @@
     const STORE_ORDERS = 'orders';
     const STORE_META = 'meta';
 
-    let _dbPromise = null;
+    const KEY_PATH = 'orderId';
+    const INDEXES = [['orderDate', 'orderDate']];
+    // Своя база у каждого аккаунта FunPay. Старая общая база (DB_NAME) остаётся за аккаунтом,
+    // которому она принадлежит; остальные аккаунты получают базу DB_NAME-<userId>.
+    const _dbPromises = new Map();
+    const OWNER_KEY = 'fptOrdersDbOwner:' + DB_NAME;
+    let _ownerCheck = null;
 
-    function openDB() {
-        if (_dbPromise) return _dbPromise;
-        _dbPromise = new Promise((resolve, reject) => {
-            const req = indexedDB.open(DB_NAME, DB_VERSION);
+    function openByName(name) {
+        if (_dbPromises.has(name)) return _dbPromises.get(name);
+        const p = new Promise((resolve, reject) => {
+            const req = indexedDB.open(name, DB_VERSION);
             req.onupgradeneeded = () => {
                 const db = req.result;
                 if (!db.objectStoreNames.contains(STORE_ORDERS)) {
-                    const os = db.createObjectStore(STORE_ORDERS, { keyPath: 'orderId' });
-                    os.createIndex('orderDate', 'orderDate', { unique: false });
+                    const os = db.createObjectStore(STORE_ORDERS, { keyPath: KEY_PATH });
+                    INDEXES.forEach(([n, k]) => os.createIndex(n, k, { unique: false }));
                 }
                 if (!db.objectStoreNames.contains(STORE_META)) {
                     db.createObjectStore(STORE_META, { keyPath: 'k' });
@@ -42,14 +48,54 @@
             };
             req.onsuccess = () => {
                 const db = req.result;
-                db.onversionchange = () => { db.close(); _dbPromise = null; };
-                db.onclose = () => { _dbPromise = null; };
+                db.onversionchange = () => { db.close(); _dbPromises.delete(name); };
+                db.onclose = () => { _dbPromises.delete(name); };
                 resolve(db);
             };
-            req.onerror = () => { _dbPromise = null; reject(req.error); };
-            req.onblocked = () => { _dbPromise = null; reject(new Error('IndexedDB open blocked')); };
+            req.onerror = () => { _dbPromises.delete(name); reject(req.error); };
+            req.onblocked = () => { _dbPromises.delete(name); reject(new Error('IndexedDB open blocked')); };
         });
-        return _dbPromise;
+        _dbPromises.set(name, p);
+        return p;
+    }
+
+    async function sampleKeys(db) {
+        return new Promise((resolve) => {
+            try {
+                const req = db.transaction(STORE_ORDERS, 'readonly').objectStore(STORE_ORDERS).getAllKeys(null, 5);
+                req.onsuccess = () => resolve(req.result || []);
+                req.onerror = () => resolve([]);
+            } catch (_) { resolve([]); }
+        });
+    }
+
+    // чья старая общая база: решаем один раз и запоминаем
+    async function legacyOwner(uid) {
+        const saved = (await chrome.storage.local.get(OWNER_KEY))[OWNER_KEY];
+        if (saved) return saved;
+        if (_ownerCheck) return _ownerCheck;
+        _ownerCheck = (async () => {
+            const db = await openByName(DB_NAME);
+            const keys = await sampleKeys(db);
+            let owner = null;
+            if (!keys.length) owner = String(uid);
+            else if (true && typeof root.fptOwnsOrders === 'function') {
+                const own = await root.fptOwnsOrders(keys.map(String));
+                if (own === true) owner = String(uid);
+                else if (own === false) owner = 'other';
+            } else owner = String(uid);
+            if (owner) await chrome.storage.local.set({ [OWNER_KEY]: owner });
+            return owner;
+        })().finally(() => { _ownerCheck = null; });
+        return _ownerCheck;
+    }
+
+    async function openDB() {
+        const uid = typeof root.fptCurrentUserId === 'function' ? await root.fptCurrentUserId() : null;
+        if (!uid) return openByName(DB_NAME);
+        const owner = await legacyOwner(uid);
+        // не удалось проверить (нет связи): работаем в своей базе, старую не трогаем
+        return openByName(owner === String(uid) ? DB_NAME : `${DB_NAME}-${uid}`);
     }
 
     function txDone(tx) {

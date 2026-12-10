@@ -1,5 +1,8 @@
 
 import { getOrders as apiGetOrders, getOrder as apiGetOrder, orderTitle, orderSecretsText } from './funpay_api.js';
+import { getFpAuth } from './fp_auth.js';
+import { getChatBookmarks, eventsAvailable } from './chat_runner.js';
+import { eventsFeedActive } from './events_feed.js';
 
 const ORDER_EVENT_TYPES = new Set(['ORDER_PURCHASED', 'ORDER_CONFIRMED', 'NEW_FEEDBACK', 'FEEDBACK_CHANGED']);
 
@@ -11,9 +14,6 @@ async function apiOrder(orderId) {
     catch (e) { console.warn(`FP Tools AR: FunPay API для #${orderId} недоступен (${e.message}) - разбираю страницу заказа`); return null; }
 }
 
-function randomTag() {
-    return Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
-}
 
 const BOT_MARKER = '\u2061';
 const OLD_BOT_MARKER = '\u2064';
@@ -26,7 +26,10 @@ function markOutgoing(text) {
 }
 
 
-async function fetchWithRetry(url, options, { retries = 4, baseDelay = 800 } = {}) {
+// GET повторяем при 429/5xx с растущей паузой от 5 с (не больше 2 повторов).
+// POST повторяем только после 429: такой запрос не выполнялся. После 5xx и обрыва связи
+// POST мог выполниться, поэтому ответ возвращается вызывающему, а тот проверяет чат.
+async function fetchWithRetry(url, options, { retries = 2, baseDelay = 5000 } = {}) {
     let lastErr;
     // FIX 2.8.1: браузер ИГНОРИРУЕТ заголовок Cookie в fetch() (forbidden header),
     // поэтому полагаемся на реальные куки активной сессии. Для funpay.com принудительно
@@ -40,17 +43,18 @@ async function fetchWithRetry(url, options, { retries = 4, baseDelay = 800 } = {
     for (let attempt = 0; attempt <= retries; attempt++) {
         try {
             const res = await fetch(url, options);
-            // Retry on rate-limit / server errors; return everything else to caller.
-            if (res.status === 429 || res.status >= 500) {
+            const isGet = !options.method || String(options.method).toUpperCase() === 'GET';
+            if (res.status === 429 || (isGet && res.status >= 500)) {
                 lastErr = new Error(`HTTP ${res.status}`);
             } else {
                 return res;
             }
         } catch (e) {
             lastErr = e;
+            if (options.method && String(options.method).toUpperCase() !== 'GET') { e.maybeSent = true; break; }
         }
         if (attempt < retries) {
-            const delay = baseDelay * Math.pow(2, attempt) + Math.random() * 400;
+            const delay = baseDelay * Math.pow(2, attempt) + Math.random() * baseDelay * 0.25;
             await new Promise(r => setTimeout(r, delay));
         }
     }
@@ -85,41 +89,12 @@ function getMessageType(text) {
     return 'NON_SYSTEM';
 }
 
-async function getAuth() {
-    const goldenKeyCookie = await chrome.cookies.get({ url: 'https://funpay.com', name: 'golden_key' });
-    if (!goldenKeyCookie?.value) return {};
-    const golden_key = goldenKeyCookie.value;
+async function getAuth() { return getFpAuth(); }
 
-    
-    
-    const phpSessIdCookie = await chrome.cookies.get({ url: 'https://funpay.com', name: 'PHPSESSID' });
-    const phpsessid = phpSessIdCookie?.value || '';
-
-    const tabs = await chrome.tabs.query({ url: 'https://funpay.com/*' });
-    for (const tab of tabs) {
-        if (tab.discarded) continue;
-        try {
-            const r = await chrome.tabs.sendMessage(tab.id, { action: 'getAppData' });
-            if (r?.success) {
-                const d = Array.isArray(r.data) ? r.data[0] : r.data;
-                if (d?.['csrf-token'] && d.userId)
-                    return { golden_key, phpsessid, csrf_token: d['csrf-token'], userId: d.userId, username: d.userName };
-            }
-        } catch (_) {}
-    }
-
-    try {
-        const res = await fetch('https://funpay.com/', { credentials: 'include' });
-        const text = await res.text();
-        const m = text.match(/<body[^>]*data-app-data="([^"]+)"/);
-        if (m) {
-            const d = JSON.parse(m[1].replace(/&quot;/g, '"'));
-            const u = Array.isArray(d) ? d[0] : d;
-            if (u?.['csrf-token'] && u.userId)
-                return { golden_key, phpsessid, csrf_token: u['csrf-token'], userId: u.userId, username: u.userName };
-        }
-    } catch (e) {}
-    return { golden_key, phpsessid };
+// csrf из открытой давно вкладки может устареть: берём свежий через account/get
+async function getFreshAuthFromPage() {
+    const a = await getFpAuth({ fresh: true });
+    return a.csrf_token ? { csrf_token: a.csrf_token, userId: a.userId } : null;
 }
 
 async function parseViaOffscreen(html, action) {
@@ -134,26 +109,95 @@ async function parseViaOffscreen(html, action) {
     return chrome.runtime.sendMessage({ target: 'offscreen', action, html });
 }
 
-async function sendChatMessage(chatId, text, auth) {
+// Ответ runner на отправку: ошибка, если HTTP 400 и выше, есть error или вместо сообщения
+// пришла ссылка url (сессия недействительна).
+function runnerFailed(res, json) {
+    if (!res.ok) return true;
+    if (!json) return true;
+    if (json.error || (json.response && (json.response.error || json.response.url))) return true;
+    return false;
+}
 
-    // tag '00000000', last_message: -1 в обоих местах (objects.data и request.data)
-    const markedText = markOutgoing(text);
+const normMsg = (t) => String(t || '').replace(/[⁡⁤]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// Дошло ли наше сообщение: смотрим последние сообщения чата.
+// true - нашли, false - точно нет, null - проверить не удалось.
+async function messageArrived(chatId, text, auth) {
+    const want = normMsg(text).slice(0, 120);
+    if (!want) return null;
+    try {
+        const r = await fetch(`https://funpay.com/chat/history?node=${encodeURIComponent(chatId)}&last_message=999999999999999999`, {
+            credentials: 'include', headers: { 'x-requested-with': 'XMLHttpRequest' }, cache: 'no-store',
+        });
+        if (!r.ok) return null;
+        const j = await r.json().catch(() => null);
+        const list = j && j.chat && Array.isArray(j.chat.messages) ? j.chat.messages : null;
+        if (!list) return null;
+        for (const m of list.slice(-15)) {
+            if (auth.userId && String(m.author) !== String(auth.userId)) continue;
+            const body = String(m.html || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, ' ')
+                .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+            if (normMsg(body).includes(want)) return true;
+        }
+        return false;
+    } catch (_) { return null; }
+}
+
+function maybeSentError(chatId, why) {
+    const e = new Error(`Не удалось узнать, дошло ли сообщение в чат ${chatId} (${why}). Повторно не отправляю`);
+    e.maybeSent = true;
+    return e;
+}
+
+async function postChatMessage(chatId, markedText, csrf) {
     const payload = {
-        objects: JSON.stringify([{ type: 'chat_node', id: chatId, tag: '00000000', data: { node: chatId, last_message: -1, content: '' } }]),
+        objects: '[]',
         request: JSON.stringify({ action: 'chat_message', data: { node: chatId, last_message: -1, content: markedText } }),
-        csrf_token: auth.csrf_token
+        csrf_token: csrf
     };
     const res = await fetchWithRetry('https://funpay.com/runner/', {
         method: 'POST',
-        headers: {
-            'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'x-requested-with': 'XMLHttpRequest'
-        },
+        headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest' },
         body: new URLSearchParams(payload)
     });
-    if (!res.ok) throw new Error(`sendMessage HTTP ${res.status}`);
-    const json = await res.json().catch(() => null);
-    if (json?.error) throw new Error(`FunPay runner error: ${json.error}`);
+    const json = res.ok || res.status < 500 ? await res.json().catch(() => null) : null;
+    return { res, json };
+}
+
+async function sendChatMessage(chatId, text, auth) {
+    // Отправленное сообщение в ответе не нужно, поэтому объектов не запрашиваем.
+    const markedText = markOutgoing(text);
+    let res, json;
+    try {
+        ({ res, json } = await postChatMessage(chatId, markedText, auth.csrf_token));
+    } catch (e) {
+        if (!e.maybeSent) throw e;
+        res = null;
+    }
+    // 5xx или обрыв: сообщение могло уйти. Проверяем чат, и только если его там нет, шлём ещё раз.
+    if (!res || res.status >= 500) {
+        const why = res ? `HTTP ${res.status}` : 'нет связи';
+        const arrived = await messageArrived(chatId, markedText, auth);
+        if (arrived === true) { console.log(`FP Tools AR: → чат ${chatId} (дошло, проверено по чату)`); return; }
+        if (arrived === null) throw maybeSentError(chatId, why);
+        try { ({ res, json } = await postChatMessage(chatId, markedText, auth.csrf_token)); }
+        catch (e) { if (e.maybeSent) throw maybeSentError(chatId, 'нет связи'); throw e; }
+        if (res.status >= 500) throw maybeSentError(chatId, `HTTP ${res.status}`);
+    }
+    // отказ из-за csrf (HTTP 400, error: 1): запрос не выполнялся, берём свежий csrf и пробуем ещё раз
+    if (runnerFailed(res, json) && (res.status === 400 || /csrf/i.test(String(json?.error || json?.response?.error || '')))) {
+        const fresh = await getFreshAuthFromPage();
+        if (fresh?.csrf_token) {
+            let r2;
+            try { r2 = await postChatMessage(chatId, markedText, fresh.csrf_token); }
+            catch (e) { if (e.maybeSent) throw maybeSentError(chatId, 'нет связи'); throw e; }
+            if (r2.res.status >= 500) throw maybeSentError(chatId, `HTTP ${r2.res.status}`);
+            if (runnerFailed(r2.res, r2.json)) throw new Error(`FunPay runner: ${r2.json?.error || r2.json?.response?.error || r2.json?.response?.url || 'HTTP ' + r2.res.status}`);
+            console.log(`FP Tools AR: → чат ${chatId} (со свежим csrf)`);
+            return;
+        }
+    }
+    if (runnerFailed(res, json)) throw new Error(`FunPay runner: ${json?.error || json?.response?.error || json?.response?.url || 'HTTP ' + res.status}`);
     console.log(`FP Tools AR: → чат ${chatId}`);
 }
 
@@ -176,18 +220,24 @@ async function sendChatImage(chatId, dataUrl, auth) {
     if (!fileId) throw new Error('addChatImage: no fileId');
 
     const payload = {
-        objects: JSON.stringify([{ type: 'chat_node', id: chatId, tag: '00000000', data: { node: chatId, last_message: -1, content: '' } }]),
+        objects: '[]',
         request: JSON.stringify({ action: 'chat_message', data: { node: chatId, last_message: -1, content: '', image_id: fileId } }),
         csrf_token: auth.csrf_token
     };
-    const res = await fetchWithRetry('https://funpay.com/runner/', {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest' },
-        body: new URLSearchParams(payload)
-    });
-    if (!res.ok) throw new Error(`sendImage HTTP ${res.status}`);
+    let res;
+    try {
+        res = await fetchWithRetry('https://funpay.com/runner/', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest' },
+            body: new URLSearchParams(payload)
+        });
+    } catch (e) {
+        if (e.maybeSent) throw maybeSentError(chatId, 'нет связи, картинка');
+        throw e;
+    }
+    if (res.status >= 500) throw maybeSentError(chatId, `HTTP ${res.status}, картинка`);
     const json = await res.json().catch(() => null);
-    if (json?.error) throw new Error(`FunPay runner error: ${json.error}`);
+    if (runnerFailed(res, json)) throw new Error(`FunPay runner: ${json?.error || json?.response?.error || 'HTTP ' + res.status}`);
     console.log(`FP Tools AR: 🖼 → чат ${chatId}`);
 }
 
@@ -199,7 +249,13 @@ async function sendReplyContent(chatId, content, auth, images, sendOrder) {
     const text = (content || '').trim();
     const order = (sendOrder === 'image_first') ? 'image_first' : 'text_first';
 
-    const sendText = async () => { if (text) await sendChatMessage(chatId, text, auth); };
+    // текст и картинки не зависят друг от друга: если что-то одно не ушло, второе всё равно отправится
+    let textErr = null;
+    const sendText = async () => {
+        if (!text) return;
+        try { await sendChatMessage(chatId, text, auth); }
+        catch (e) { textErr = e; console.error('FP Tools AR: текст автоответа не отправился', e.message); }
+    };
     const sendImages = async (delayFirst) => {
         for (let i = 0; i < imgs.length; i++) {
             try {
@@ -220,6 +276,8 @@ async function sendReplyContent(chatId, content, auth, images, sendOrder) {
         await sendText();
         await sendImages(!!text);
     }
+    // «не удалось узнать, дошло ли» считаем отправленным: повтор мог бы прислать дубль
+    if (textErr && !imgs.length && !textErr.maybeSent) throw textErr;
 }
 
 async function sendReviewReply(orderId, text, auth, rating) {
@@ -607,14 +665,23 @@ async function handleAutoDelivery(msg, auth, settings) {
 
         
         const parts = deliveryText.split(/\$sleep=(\d+\.?\d*)/i);
-        for (let i = 0; i < parts.length; i++) {
-            if (/^\d+\.?\d*$/.test(parts[i])) {
-                const sleepSec = parseFloat(parts[i]);
-                await new Promise(r => setTimeout(r, sleepSec * 1000));
-            } else if (parts[i].trim()) {
-                await sendChatMessage(chatId, parts[i].trim(), auth);
-                if (i < parts.length - 1) await new Promise(r => setTimeout(r, 500));
+        let sentAny = false;
+        try {
+            for (let i = 0; i < parts.length; i++) {
+                if (/^\d+\.?\d*$/.test(parts[i])) {
+                    const sleepSec = parseFloat(parts[i]);
+                    await new Promise(r => setTimeout(r, sleepSec * 1000));
+                } else if (parts[i].trim()) {
+                    await sendChatMessage(chatId, parts[i].trim(), auth);
+                    sentAny = true;
+                    if (i < parts.length - 1) await new Promise(r => setTimeout(r, 500));
+                }
             }
+        } catch (e) {
+            // Если хоть одна часть дошла или неизвестно, дошла ли, заказ считаем выданным:
+            // повторная выдача прислала бы покупателю товар второй раз.
+            if (!sentAny && !e.maybeSent) throw e;
+            console.error(`FP Tools AR: авто-выдача #${orderId} прервалась, повторно не отправляю:`, e.message);
         }
 
         await atomicUpdate(s => {
@@ -641,8 +708,59 @@ async function notifyDearVendors(msg) {
     });
 }
 
+// Ответы на заказы и автовыдача идут по одному: из ленты событий и из списка чатов
+// одновременно один и тот же заказ не обработается. Внутри очереди настройки читаются заново,
+// чтобы отметки "уже ответили / уже выдали" были свежими.
+let _orderQueue = Promise.resolve();
+function inOrderQueue(fn) {
+    const p = _orderQueue.then(fn, fn);
+    _orderQueue = p.catch(() => {});
+    return p;
+}
+async function freshReplies() {
+    return (await chrome.storage.local.get('fpToolsAutoReplies')).fpToolsAutoReplies || {};
+}
+
+/**
+ * События заказов из ленты (/api/events/get): order.paid и order.closed по своим продажам.
+ * Актуальный статус берём из /api/orders/get; обработчики не повторяют то, что уже сделали.
+ * Ошибка (нет авторизации, API не ответил) пробрасывается: ленту дочитают позже с того же курсора.
+ */
+export async function handleOrderEvents(uid, events) {
+    const s = await freshReplies();
+    if (!(s.newOrderReplyEnabled || s.orderConfirmReplyEnabled || s.autoDeliveryEnabled)) return;
+    const wanted = events.filter((e) => e.order.role === 'seller' && (e.type === 'order.paid' || e.type === 'order.closed'));
+    if (!wanted.length) return;
+    const auth = await getAuth();
+    if (auth.paused || !auth.csrf_token || String(auth.userId) !== String(uid)) throw new Error('нет авторизации для ленты');
+    const orders = await apiGetOrders(wanted.map((e) => e.order.order_uid), { fresh: true });
+    for (const e of wanted) {
+        const o = orders.get(e.order.order_uid);
+        if (!o || o.role !== 'seller' || !o.chat || !o.chat.node_name) continue;
+        const paid = e.type === 'order.paid';
+        if (paid && o.status !== 'paid') continue;
+        const msg = {
+            chatId: o.chat.node_name,
+            messageId: null,
+            messageText: `${paid ? 'оплатил заказ' : 'подтвердил успешное выполнение заказа'} #${o.order_uid}`,
+            buyerName: (o.buyer && o.buyer.name) || '',
+            msgType: paid ? 'ORDER_PURCHASED' : 'ORDER_CONFIRMED',
+        };
+        await inOrderQueue(async () => {
+            const cur = await freshReplies();
+            if (paid) {
+                await handleOrderPurchased(msg, auth, cur);
+                await handleAutoDelivery(msg, auth, await freshReplies());
+            } else {
+                await handleOrderConfirmed(msg, auth, cur);
+            }
+        });
+    }
+}
+
 const RUNNER_TAG_KEY = 'fpToolsAutoResponderTag';
 let __arCycleRunning = false;
+let _arDone = { version: -1, userId: null };   // какую версию списка чатов уже обработали
 
 export async function runAutoResponderCycle() {
     if (__arCycleRunning) return;          // a cycle is already in flight - skip this trigger
@@ -669,39 +787,19 @@ async function _runAutoResponderCycleInner() {
     if (!anyEnabled) return;
 
     const auth = await getAuth();
-    if (!auth.golden_key || !auth.csrf_token || !auth.userId) return;
+    if (auth.paused || !auth.golden_key || !auth.csrf_token || !auth.userId) return;
 
     try {
-        // FP Tools's approach: use a FRESH RANDOM tag every cycle. A single persisted tag
-        // (the old behaviour) goes stale and FunPay stops returning chat updates - the
-        // classic "autoresponder stops working until reload". We also request
-        // orders_counters alongside chat_bookmarks so order events surface immediately.
-        const msgTag = randomTag();
-        const orderTag = randomTag();
+        // Один общий опрос runner с тегом из прошлого ответа (chat_runner.js). Если список
+        // чатов не менялся с прошлой успешной обработки - делать нечего.
+        let snap;
+        try { snap = await getChatBookmarks(auth); }
+        catch (e) { console.warn('FP Tools AR:', e.message); return; }
+        if (!snap.html) return;
+        if (snap.version === _arDone.version && _arDone.userId === String(auth.userId)) return;
 
-        const runnerPayload = {
-            objects: JSON.stringify([
-                { type: 'chat_bookmarks',  id: auth.userId, tag: msgTag,   data: false },
-                { type: 'orders_counters', id: auth.userId, tag: orderTag, data: false }
-            ]),
-            request: false,
-            csrf_token: auth.csrf_token
-        };
-
-        // Куки (golden_key, PHPSESSID, golden_seal) прикладывает браузер: credentials:'include'.
-
-        const res = await fetchWithRetry('https://funpay.com/runner/', {
-            method: 'POST',
-            headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest' },
-            body: new URLSearchParams(runnerPayload)
-        }, { retries: 2, baseDelay: 600 });
-
-        if (!res.ok) throw new Error(`Runner HTTP ${res.status}`);
-        const data = await res.json();
-        const chatObj = data.objects?.find(o => o.type === 'chat_bookmarks');
-        if (!chatObj || !chatObj.data?.html) return;
-
-        const chats = await parseViaOffscreen(chatObj.data.html, 'parseChatList');
+        const chats = await parseViaOffscreen(snap.html, 'parseChatList');
+        if (!Array.isArray(chats)) return;
         const { fpToolsAutoReplies: fresh = {} } = await chrome.storage.local.get('fpToolsAutoReplies');
 
         const lastSeen = fresh.lastSeenMsgIds || {};
@@ -714,12 +812,22 @@ async function _runAutoResponderCycleInner() {
         const updates = {}; // chatId -> newest msgId to persist
         const textUpdates = {}; // chatId -> last handled message text 
 
+        // оплату и подтверждение берём из ленты событий, а по списку чатов только пока лента не работает
+        const feedOn = eventsAvailable(auth.userId) && eventsFeedActive(auth.userId);
+
         // Все заказы из событий этого цикла - одним запросом к FunPay API (пачки по 10);
         // обработчики ниже берут их из кэша клиента.
         if (!isFirstRun) {
             const uids = [];
             for (const chat of chats) {
-                if (ORDER_EVENT_TYPES.has(getMessageType(chat.messageText))) {
+                if (chat.lastByBot) continue;
+                const seen = lastSeen[chat.chatId] || 0;
+                const isNew = chat.nodeMsg != null ? chat.nodeMsg > seen
+                    : (chat.isUnread && !((fresh.processedMessageIds || []).includes(chat.msgId)));
+                if (!isNew) continue;
+                const t = getMessageType(chat.messageText);
+                if (feedOn && (t === 'ORDER_PURCHASED' || t === 'ORDER_CONFIRMED')) continue;
+                if (ORDER_EVENT_TYPES.has(t)) {
                     const m = String(chat.messageText).match(RX.ORDER_ID);
                     if (m) uids.push(m[1]);
                 }
@@ -768,6 +876,8 @@ async function _runAutoResponderCycleInner() {
 
             if (msgType === 'DEAR_VENDORS') {
                 await notifyDearVendors(msg);
+            } else if (feedOn && (msgType === 'ORDER_PURCHASED' || msgType === 'ORDER_CONFIRMED')) {
+                // заказ обработает лента событий
             } else if (msgType === 'ORDER_PURCHASED' || msgType === 'ORDER_CONFIRMED'
                        || msgType === 'NEW_FEEDBACK' || msgType === 'FEEDBACK_CHANGED') {
                 const _oid = (msg.messageText.match(RX.ORDER_ID) || [])[1] || null;
@@ -780,10 +890,12 @@ async function _runAutoResponderCycleInner() {
                 if (!iAmSeller) {
                     console.log(`FP Tools AR: пропуск события по заказу #${_oid} - это моя покупка, не реагируем.`);
                 } else if (msgType === 'ORDER_PURCHASED') {
-                    await handleOrderPurchased(msg, auth, fresh);
-                    await handleAutoDelivery(msg, auth, fresh);
+                    await inOrderQueue(async () => {
+                        await handleOrderPurchased(msg, auth, await freshReplies());
+                        await handleAutoDelivery(msg, auth, await freshReplies());
+                    });
                 } else if (msgType === 'ORDER_CONFIRMED') {
-                    await handleOrderConfirmed(msg, auth, fresh);
+                    await inOrderQueue(async () => handleOrderConfirmed(msg, auth, await freshReplies()));
                 } else {
                     await handleReview(msg, auth, fresh);
                 }
@@ -823,6 +935,7 @@ async function _runAutoResponderCycleInner() {
                 s.autoResponderUserId = auth.userId;
             });
         }
+        _arDone = { version: snap.version, userId: String(auth.userId) };
 
     } catch (e) {
         console.error('FP Tools AR: ошибка цикла', e.message);
@@ -830,6 +943,7 @@ async function _runAutoResponderCycleInner() {
 }
 
 export async function resetAutoResponderState() {
+    _arDone = { version: -1, userId: null };
     await chrome.storage.local.remove(RUNNER_TAG_KEY);
     // also clear per-chat tracking so re-enabling re-seeds cleanly
     const { fpToolsAutoReplies = {} } = await chrome.storage.local.get('fpToolsAutoReplies');

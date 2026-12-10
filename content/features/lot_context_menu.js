@@ -27,6 +27,9 @@
         const offerId    = offerMatch?.[1] || a.getAttribute('data-offer') || null;
         const titleEl    = a.querySelector('.tc-desc-text, .tc-desc');
         const title      = (titleEl?.textContent.trim() || a.textContent.trim() || 'Лот').slice(0, 200);
+        const priceM     = (a.querySelector('.tc-price')?.textContent || '').replace(/\u00a0/g, ' ').match(/([\d][\d\s]*(?:[.,]\d+)?)\s*([₽$€])/);
+        const price      = priceM ? parseFloat(priceM[1].replace(/\s/g, '').replace(',', '.')) : null;
+        const unit       = priceM ? priceM[2] : '';
         const selLink    = a.querySelector('.media-user-name a, .media-user-name span[data-href]');
         const selHref    = selLink?.getAttribute('href') || selLink?.getAttribute('data-href') || '';
         const selIdMatch = selHref.match(/\/users\/(\d+)/);
@@ -36,7 +39,7 @@
         const lotUrl = offerId
             ? `https://funpay.com/lots/offer?id=${offerId}`
             : hrefClean;
-        return { offerId, title, sellerId, sellerName: selName, lotUrl };
+        return { offerId, title, sellerId, sellerName: selName, lotUrl, price, unit, own: /offerEdit/.test(href) };
     }
 
     function removeMenu()      { document.getElementById(MENU_ID)?.remove(); }
@@ -55,6 +58,7 @@
         const items = [
             { icon: isPinned ? '📌' : '📍', label: isPinned ? 'Открепить из таблицы' : 'Закрепить в таблице', action: 'pin', enabled: !!lot.offerId },
             { icon: '📝', label: hasNote ? 'Заметка (изменить)' : 'Добавить заметку', action: 'note', enabled: !!lot.offerId },
+            ...(lot.own ? [] : [{ icon: lot.__isFav ? '★' : '☆', label: lot.__isFav ? 'Убрать из избранного' : 'В избранное', action: 'fav', enabled: !!lot.offerId }]),
             { icon: '✉️', label: lot.sellerName ? `Написать ${lot.sellerName}` : 'Написать', action: 'msg', enabled: !!lot.sellerId },
             { icon: '🔗', label: 'Скопировать ссылку', action: 'copy', enabled: true },
             { sep: true },
@@ -112,6 +116,11 @@
             });
         }
         if (action === 'msg') showInlineChat(lot);
+        if (action === 'fav' && window.FPTFav) {
+            if (lot.__isFav) window.FPTFav.remove(lot.offerId).then(() => showNotification('Убрано из избранного'));
+            else window.FPTFav.add({ offerId: lot.offerId, title: lot.title, seller: lot.sellerName, sellerId: lot.sellerId, price: lot.price, unit: lot.unit })
+                .then(() => showNotification('Добавлено в избранное'));
+        }
         if (action === 'note') {
             if (window.FPTNotes) window.FPTNotes.openEditor(lot.offerId, lot.title);
             else showNotification('Модуль заметок не загрузился', true);
@@ -182,10 +191,11 @@
                 const keyRes = await chrome.runtime.sendMessage({ action: 'getGoldenKey' });
                 if (!keyRes?.success) throw new Error('Нет golden_key');
 
-                // FunPay chat node format: "users-MYID-THEIRID"
-                const chatNodeId = `users-${myId}-${lot.sellerId}`;
+                // имя чата FunPay: "users-A-B", id пользователей по возрастанию
+                const pair = [Number(myId), Number(lot.sellerId)].sort((a, b) => a - b);
+                const chatNodeId = `users-${pair[0]}-${pair[1]}`;
                 const payload = {
-                    objects: JSON.stringify([{ type: 'chat_node', id: chatNodeId, tag: '0', data: { node: chatNodeId, last_message: -1, content: '' } }]),
+                    objects: '[]',
                     request: JSON.stringify({ action: 'chat_message', data: { node: chatNodeId, content: text } }),
                     csrf_token: csrf
                 };
@@ -194,11 +204,12 @@
                     headers: { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-requested-with': 'XMLHttpRequest', 'cookie': `golden_key=${keyRes.key}` },
                     body: new URLSearchParams(payload)
                 });
+                if (res.status >= 500) throw new Error(`FunPay ответил ${res.status}. Проверьте чат: сообщение могло уйти`);
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const result = await res.json();
-                
-                const chatObj = result?.objects?.find(o => o.type === 'chat_node' || o.type === 'chat_message');
-                if (result?.error) throw new Error(result.error);
+                const result = await res.json().catch(() => null);
+                if (!result) throw new Error('непонятный ответ FunPay');
+                const rErr = result.error || result.response?.error || (result.response?.url && 'нужно войти заново');
+                if (rErr) throw new Error(typeof rErr === 'string' ? rErr : 'FunPay не принял сообщение');
 
                 status.style.color = '#4caf82';
                 status.textContent = 'Сообщение отправлено ✓';
@@ -317,7 +328,8 @@
         const x = e.clientX, y = e.clientY;
         // Узнаём, есть ли заметка у этого лота (для подписи пункта меню), затем показываем.
         if (lot.offerId && window.FPTNotes) {
-            window.FPTNotes.get(lot.offerId).then(n => { lot.__hasNote = !!n; showMenu(x, y, lot); })
+            Promise.all([window.FPTNotes.get(lot.offerId), window.FPTFav ? window.FPTFav.has(lot.offerId) : false])
+                .then(([n, fav]) => { lot.__hasNote = !!n; lot.__isFav = !!fav; showMenu(x, y, lot); })
                 .catch(() => showMenu(x, y, lot));
         } else {
             showMenu(x, y, lot);

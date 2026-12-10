@@ -654,6 +654,7 @@ class MagicStickStyler {
 }
 
 function initializeMagicStickStyler() {
+    if (typeof window.fptLoadMaterialIcons === 'function') window.fptLoadMaterialIcons();
     if (!window.fpToolsMagicStickInstance) {
         window.fpToolsMagicStickInstance = new MagicStickStyler();
         window.fpToolsMagicStickInstance.init();

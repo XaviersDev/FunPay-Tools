@@ -1,4 +1,6 @@
 // background/autobump.js
+import { getFpAuth } from './fp_auth.js';
+import { getCatalog } from './funpay_api.js';
 
 export const BUMP_ALARM_NAME = 'fpToolsAutoBump';
 
@@ -40,107 +42,136 @@ async function parseHtmlViaOffscreen(html, action) {
 // --- КОНЕЦ НОВОГО БЛОКА ---
 
 async function getAuthDetails() {
-    const goldenKeyCookie = await chrome.cookies.get({ url: 'https://funpay.com', name: 'golden_key' });
-    if (!goldenKeyCookie) throw new Error('Не удалось найти cookie "golden_key". Вы вошли в свой аккаунт FunPay?');
-    // FIX: include PHPSESSID - FunPay requires it alongside golden_key for runner requests
-    const phpSessIdCookie = await chrome.cookies.get({ url: 'https://funpay.com', name: 'PHPSESSID' });
-    const phpsessidPart = phpSessIdCookie?.value ? `; PHPSESSID=${phpSessIdCookie.value}` : '';
-    const cookies = `golden_key=${goldenKeyCookie.value}${phpsessidPart};`;
-
-    // 1) Пытаемся получить userId/csrf из открытой вкладки FunPay (быстрый путь).
-    const tabs = await chrome.tabs.query({ url: "https://funpay.com/*" });
-    for (const tab of tabs) {
-        try {
-            if (tab.discarded) continue;
-            const response = await chrome.tabs.sendMessage(tab.id, { action: "getAppData" });
-            if (response && response.success) {
-                const parsedData = response.data;
-                let appData;
-                if (Array.isArray(parsedData) && parsedData.length > 0) appData = parsedData[0];
-                else if (typeof parsedData === 'object' && parsedData !== null && !Array.isArray(parsedData)) appData = parsedData;
-                else continue;
-
-                const userId = appData.userId;
-                const csrfToken = appData['csrf-token'];
-                if (!userId || !csrfToken) continue;
-
-                return { cookies, userId, csrfToken };
-            }
-        } catch (e) {
-            console.warn(`Could not connect to tab ${tab.id}. Trying next. Error: ${e.message}`);
-        }
-    }
-
-    // 2) Открытой вкладки нет (например, команда /bump из Telegram) - берём
-    //    userId/csrf напрямую с главной страницы, используя настоящие cookie.
-    try {
-        const resp = await fetch('https://funpay.com/', { credentials: 'include', cache: 'no-store' });
-        const html = await resp.text();
-        const auth = await parseHtmlViaOffscreen(html, 'parseAuthData');
-        if (auth && auth.userId && auth.csrfToken) {
-            return { cookies, userId: auth.userId, csrfToken: auth.csrfToken };
-        }
-    } catch (e) {
-        console.warn('FP Tools AutoBump: homepage auth fallback failed:', e.message);
-    }
-
+    // пауза (бан или нерабочий ключ) действует на поднятие всегда, даже при открытой вкладке
+    const a = await getFpAuth();
+    if (a.paused) throw new Error(a.paused === 'banned' ? 'Аккаунт FunPay заблокирован, поднятие на паузе.' : 'FunPay не принимает вход, поднятие на паузе. Войдите заново.');
+    if (!a.golden_key) throw new Error('Не удалось найти cookie "golden_key". Вы вошли в свой аккаунт FunPay?');
+    const cookies = `golden_key=${a.golden_key}${a.phpsessid ? `; PHPSESSID=${a.phpsessid}` : ''};`;
+    // userId и csrf: из вкладки этого же аккаунта или через лёгкий GET /api/account/get (fp_auth.js)
+    if (a.userId && a.csrf_token) return { cookies, userId: a.userId, csrfToken: a.csrf_token };
     throw new Error("Не удалось получить данные авторизации (userId/csrf). Откройте вкладку FunPay или войдите заново.");
 }
 
 
-async function raiseCategory(categoryData, auth) {
-    const { csrfToken } = auth;
-    const { gameId, nodeId, categoryName } = categoryData;
+const GAME_MAP_KEY = 'fptBumpGameMap';
+const BUMP_NEXT_KEY = 'fptBumpNextByGame';
+// Сколько у игры длится перерыв между поднятиями. Успешный ответ FunPay часто приходит без wait,
+// и раньше мы ставили час, а у игры перерыв 2-4 часа: следующая попытка получала "Рано" впустую.
+// Теперь перерыв запоминаем по ответу "Рано" (сколько прошло с поднятия + сколько ещё ждать).
+const BUMP_INTERVAL_KEY = 'fptBumpIntervalByGame';
+const BUMP_LASTOK_KEY = 'fptBumpLastOkByGame';
+const BUMP_USER_KEY = 'fptBumpUser';
+const bumpKeys = (uid) => ({ next: `${BUMP_NEXT_KEY}:${uid}`, interval: `${BUMP_INTERVAL_KEY}:${uid}`, lastOk: `${BUMP_LASTOK_KEY}:${uid}` });
+const RAISE_URL = 'https://funpay.com/lots/raise';
 
+// Какой игре принадлежит раздел: каталог из GET /api/catalog/get, раз в сутки.
+// У каждого варианта игры (регион, сервер, платформа) свой game_id, поэтому разделы разных
+// вариантов не смешиваются. Если раздела в каталоге нет, обновляем сразу, но не чаще раза в час.
+async function gameMap(force = false) {
+    const saved = (await chrome.storage.local.get(GAME_MAP_KEY))[GAME_MAP_KEY];
+    const fresh = saved && saved.v === 2 && saved.nodes;
+    if (fresh && !force && Date.now() - (saved.at || 0) < 24 * 3600 * 1000) return saved;
+    if (fresh && force && Date.now() - (saved.triedAt || 0) < 3600 * 1000) return saved;
+    try {
+        const list = await getCatalog('ru');
+        const games = {}, nodes = {};
+        for (const g of list) {
+            if (!g || !g.game_id) continue;
+            games[g.game_id] = String(g.name || '');
+            for (const sec of g.sections || []) {
+                if (sec && sec.type_id === 'lot' && sec.local_id) nodes[`lots:${sec.local_id}`] = String(g.game_id);
+            }
+        }
+        if (Object.keys(nodes).length > 50) {
+            const out = { v: 2, at: Date.now(), triedAt: Date.now(), games, nodes };
+            await chrome.storage.local.set({ [GAME_MAP_KEY]: out });
+            return out;
+        }
+    } catch (e) {
+        console.warn('FP Tools AutoBump: каталог не загрузился:', e.message);
+    }
+    if (fresh) {
+        saved.triedAt = Date.now();
+        await chrome.storage.local.set({ [GAME_MAP_KEY]: saved });
+        return saved;
+    }
+    return { games: {}, nodes: {} };
+}
+
+async function postRaise(body, csrfToken) {
     const headers = {
+        'Accept': '*/*',
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'X-Requested-With': 'XMLHttpRequest',
-        'X-Csrf-Token': csrfToken
     };
+    if (csrfToken) headers['X-Csrf-Token'] = csrfToken;
+    const response = await fetch(RAISE_URL, { method: 'POST', headers, body: body.toString(), credentials: 'include' });
+    const text = await response.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch (_) {}
+    return { status: response.status, text, json };
+}
 
-    const initialData = new URLSearchParams({ game_id: gameId, node_id: nodeId });
-    let response = await fetch('https://funpay.com/lots/raise', { method: 'POST', headers, body: initialData.toString(), credentials: 'include' });
-    let responseText = await response.text();
+// одна игра: все её разделы одним запросом
+async function raiseGame(gameId, nodeIds, title, auth) {
+    const body = new URLSearchParams();
+    body.append('game_id', gameId);
+    body.append('node_id', nodeIds[0]);
+    nodeIds.forEach(id => body.append('node_ids[]', id));
+    let r = await postRaise(body, auth.csrfToken);
 
-    let parsed = null;
-    try { parsed = JSON.parse(responseText); } catch (e) { parsed = null; }
-
-    if (parsed && parsed.modal) {
-        const checkboxRegex = /<div class="checkbox"[^>]*>.*?<input[^>]*value="(\d+)"/g;
-        const nodeIds = Array.from(parsed.modal.matchAll(checkboxRegex), m => m[1]);
-        if (nodeIds.length > 0) {
-            const multi = new URLSearchParams();
-            multi.append('game_id', gameId);
-            multi.append('node_id', nodeId);
-            nodeIds.forEach(id => multi.append('node_ids[]', id));
-            response = await fetch('https://funpay.com/lots/raise', { method: 'POST', headers, body: multi.toString(), credentials: 'include' });
-            responseText = await response.text();
-            try { parsed = JSON.parse(responseText); } catch (e) { parsed = null; }
-        } else {
-            await logToConsole(`Не поднято: ${categoryName}. Модальное окно без подкатегорий.`);
-            return { ok: false, waitSeconds: 4 * 3600 };
-        }
+    if (r.json && r.json.modal) {
+        // FunPay просит выбрать разделы: повторяем, как его собственная кнопка в окне.
+        // Игра и раздел берутся из data-game/data-node окна, список разделов только из
+        // галочек (другие числа в разметке окна раньше попадали в node_id, и FunPay
+        // отвечал "Категория не найдена").
+        const modal = String(r.json.modal);
+        const box = (modal.match(/<[^>]*class="[^"]*raise-box[^"]*"[^>]*>/) || [''])[0];
+        const mGame = (box.match(/data-game="(\d+)"/) || [])[1] || gameId;
+        const mNode = (box.match(/data-node="(\d+)"/) || [])[1] || nodeIds[0];
+        const offered = Array.from(modal.matchAll(/<input\b[^>]*>/g), m => m[0])
+            .filter(t => /type="checkbox"/.test(t))
+            .map(t => (t.match(/value="(\d+)"/) || [])[1])
+            .filter(Boolean);
+        const ids = offered.length ? offered : nodeIds;
+        const again = new URLSearchParams();
+        again.append('game_id', mGame);
+        again.append('node_id', mNode);
+        ids.forEach(id => again.append('node_ids[]', id));
+        r = await postRaise(again, auth.csrfToken);
     }
 
-    if (response.status === 429) {
-        const w = parsed && Number(parsed.wait) ? Number(parsed.wait) : 4 * 3600;
-        await logToConsole(`Лимит: ${categoryName}. Следующая попытка через ${formatWait(w)}.`);
+    // FunPay: следующую попытку планируем по числовому полю wait из ответа (секунды до следующего
+    // поднятия для всей игры). Если wait нет (ошибка раздела, слишком много предложений и т.п.),
+    // откладываем хотя бы на 20 минут, а не повторяем каждые несколько секунд.
+    const NO_WAIT = 20 * 60;
+    const waitOf = (j) => { const w = j && Number(j.wait); return Number.isFinite(w) && w > 0 ? Math.round(w) : 0; };
+    if ([403, 429, 502, 503, 504].includes(r.status) || r.status >= 500) {
+        const w = waitOf(r.json) || (r.status >= 500 ? 5 * 60 : NO_WAIT);
+        await logToConsole(`Не поднято: ${title}. FunPay ответил ${r.status}, повторю через ${formatWait(w)}.`);
         return { ok: false, waitSeconds: w };
     }
-
-    if (responseText.includes('подняты') || responseText.includes('raised') || (parsed && parsed.error === false)) {
-        await logToConsole(`Поднято: ${categoryName}`);
-        return { ok: true, waitSeconds: 4 * 3600 };
+    const j = r.json;
+    if (!j) {
+        await logToConsole(`Не поднято: ${title}. Непонятный ответ FunPay (${r.status}), повторю через ${formatWait(NO_WAIT)}.`);
+        return { ok: false, waitSeconds: NO_WAIT };
     }
-
-    if (parsed && Number(parsed.wait)) {
-        await logToConsole(`Не поднято: ${categoryName}. ${parsed.msg || ''} Ждать ${formatWait(Number(parsed.wait))}.`);
-        return { ok: false, waitSeconds: Number(parsed.wait) };
+    const w = waitOf(j);
+    if (!j.error && !j.url) {
+        await logToConsole(`Поднято: ${title}` + (w ? `. Следующее через ${formatWait(w)}.` : '.'));
+        return { ok: true, waitSeconds: w, serverWait: !!w };
     }
-
-    let errorMsg = parsed ? (parsed.msg || JSON.stringify(parsed)) : responseText.replace(/<[^>]*>/g, '').trim();
-    await logToConsole(`Не поднято: ${categoryName}. Причина: ${errorMsg}`);
-    return { ok: false, waitSeconds: 600 };
+    if (j.url) {
+        await logToConsole(`Не поднято: ${title}. FunPay просит открыть страницу: ${j.url}`);
+        return { ok: false, waitSeconds: w || 3600 };
+    }
+    const msg = String(j.msg || '').trim();
+    if (w) {
+        await logToConsole(`Рано: ${title}. ${msg || ''} Следующая попытка через ${formatWait(w)}.`);
+        return { ok: false, waitSeconds: w, early: true };
+    }
+    await logToConsole(`Не поднято: ${title}. Причина: ${msg || JSON.stringify(j).slice(0, 200)}. Повторю через ${formatWait(NO_WAIT)}.`);
+    return { ok: false, waitSeconds: NO_WAIT };
 }
 
 function formatWait(sec) {
@@ -152,13 +183,27 @@ function formatWait(sec) {
     return `${sec} сек`;
 }
 
-async function collectCategories(auth) {
+let _catCache = null;
+
+async function collectCategories(auth, force = false) {
     const { fpToolsSelectiveBumpEnabled, fpToolsSelectedBumpCategories, fpToolsBumpOnlyAutoDelivery } =
         await chrome.storage.local.get(['fpToolsSelectiveBumpEnabled', 'fpToolsSelectedBumpCategories', 'fpToolsBumpOnlyAutoDelivery']);
 
-    const userUrl = `https://funpay.com/users/${auth.userId}/`;
-    const userPageHtml = await (await fetch(userUrl, { credentials: 'include', cache: 'no-store' })).text();
-    let categories = await parseHtmlViaOffscreen(userPageHtml, 'parseUserCategories');
+    // разделы из профиля перечитываем не чаще раза в 30 минут (и сразу по кнопке "Поднять сейчас")
+    let categories;
+    if (!force && _catCache && _catCache.userId === String(auth.userId) && Date.now() - _catCache.at < 30 * 60 * 1000) {
+        categories = _catCache.list.slice();
+    } else {
+        const userUrl = `https://funpay.com/users/${auth.userId}/`;
+        const resp = await fetch(userUrl, { credentials: 'include', cache: 'no-store' });
+        // 429/5xx: профиль не загрузился. Пустой список в кэш не кладём и сроки не трогаем.
+        if (!resp.ok) throw new Error(`профиль ответил ${resp.status}`);
+        if (/\/account\/blocked/.test(resp.url || '')) throw new Error('аккаунт заблокирован');
+        const userPageHtml = await resp.text();
+        categories = await parseHtmlViaOffscreen(userPageHtml, 'parseUserCategories');
+        if (!Array.isArray(categories)) throw new Error('не удалось разобрать профиль');
+        _catCache = { userId: String(auth.userId), at: Date.now(), list: categories.slice() };
+    }
 
     if (fpToolsBumpOnlyAutoDelivery) categories = categories.filter(c => c.hasAutoDelivery);
 
@@ -170,73 +215,170 @@ async function collectCategories(auth) {
     return categories;
 }
 
-export async function runBumpCycle() {
+// одновременно идёт только один проход: включение автоподнятия, будильник и кнопка
+// "Поднять сейчас" могут сработать почти в одну секунду, тогда второй просто ждёт первого
+let bumpRunning = null;
+
+export function runBumpCycle(opts = {}) {
+    if (bumpRunning) return bumpRunning;
+    bumpRunning = bumpCycle(opts).finally(() => { bumpRunning = null; });
+    return bumpRunning;
+}
+
+let _bumpFails = 0;
+async function bumpCycle(opts = {}) {
     const summary = { raised: 0, errors: 0, skipped: 0, nextWaitSeconds: 4 * 3600 };
     try {
         const auth = await getAuthDetails();
-        const categories = await collectCategories(auth);
+        const categories = await collectCategories(auth, !opts.scheduled);
+        _bumpFails = 0;
 
         if (!categories.length) {
             await logToConsole('Нет категорий для поднятия (по настройкам).');
             return summary;
         }
 
-        let minNextWait = Infinity;
-
+        // разделы → игры: FunPay поднимает игру целиком, один запрос на игру
+        let map = await gameMap();
+        const groups = new Map();   // game_id → { ids: [], names: [] }
+        let chips = 0;
         for (const cat of categories) {
-            const categoryUrl = new URL(cat.id, 'https://funpay.com/').href;
-            const pageResp = await fetch(categoryUrl, { credentials: 'include', cache: 'no-store' });
-            const guessed = categoryUrl.split('/').slice(-2, -1)[0] || 'категория';
-
-            if (!pageResp.ok) {
-                await logToConsole(`Не поднято: ${guessed}. Ошибка загрузки ${pageResp.status}.`);
+            const m = String(cat.id).match(/\/(lots|chips)\/(\d+)/);
+            if (!m) continue;
+            const [, kind, nodeId] = m;
+            if (kind === 'chips') { chips++; continue; }
+            let gid = map.nodes[`${kind}:${nodeId}`];
+            if (!gid) {
+                map = await gameMap(true);
+                gid = map.nodes[`${kind}:${nodeId}`];
+            }
+            if (!gid) {
+                await logToConsole(`Не поднято: ${cat.name || nodeId}. Не удалось определить игру раздела.`);
                 summary.errors++;
-                minNextWait = Math.min(minNextWait, 600);
                 continue;
             }
-
-            const html = await pageResp.text();
-            const nameMatch = html.match(/<span class="inside">([^<]+)<\/span>/);
-            const categoryName = nameMatch ? nameMatch[1].trim() : guessed;
-
-            const btnMatch = html.match(/<button[^>]+class="[^"]*js-lot-raise[^"]*"[^>]*data-game="(\d+)"[^>]*data-node="([^"]+)"/);
-            if (!btnMatch) {
-                await logToConsole(`Не поднято: ${categoryName}. Кнопка поднятия не найдена.`);
-                summary.skipped++;
-                minNextWait = Math.min(minNextWait, 3600);
-                continue;
-            }
-
-            const result = await raiseCategory({ gameId: btnMatch[1], nodeId: btnMatch[2], categoryName }, auth);
-            if (result.ok) summary.raised++; else summary.skipped++;
-            minNextWait = Math.min(minNextWait, result.waitSeconds || 4 * 3600);
-
-            await new Promise(r => setTimeout(r, 2000));
+            if (!groups.has(gid)) groups.set(gid, { ids: [], names: [] });
+            const g = groups.get(gid);
+            if (!g.ids.includes(nodeId)) { g.ids.push(nodeId); g.names.push(cat.name || nodeId); }
         }
+        if (chips) await logToConsole(`Валюта (${chips}) не поднимается: у FunPay для неё нет поднятия.`);
+        if (!groups.size) {
+            summary.nextWaitSeconds = 3600;
+            return summary;
+        }
+
+        // сроки поднятия свои у каждого аккаунта
+        const uid = String(auth.userId);
+        const K = bumpKeys(uid);
+        const store = await chrome.storage.local.get([K.next, K.interval, K.lastOk]);
+        const nextBy = store[K.next] || {};
+        const intervalBy = store[K.interval] || {};
+        const lastOkBy = store[K.lastOk] || {};
+        const now = Date.now();
+        let minNextWait = Infinity;
+        let nearest = '';
+        let first = true;
+        const note = (sec, title) => { if (sec < minNextWait) { minNextWait = sec; nearest = title; } };
+
+        for (const [gid, g] of groups) {
+            const title = map.games[gid] || g.names.join(', ');
+            // по расписанию не стучимся в игру, у которой время ещё не пришло
+            if (opts.scheduled && nextBy[gid] && nextBy[gid] > now) {
+                note(Math.ceil((nextBy[gid] - now) / 1000), title);
+                summary.skipped++;
+                continue;
+            }
+            if (!first) await new Promise(r => setTimeout(r, 3000));
+            first = false;
+            let result;
+            try {
+                result = await raiseGame(gid, g.ids, title, auth);
+            } catch (e) {
+                await logToConsole(`Не поднято: ${title}. Сеть: ${e.message}`);
+                result = { ok: false, waitSeconds: 120 };
+            }
+            const t = Date.now();
+            if (result.ok) {
+                summary.raised++;
+                lastOkBy[gid] = t;
+                if (result.serverWait) intervalBy[gid] = result.waitSeconds;
+                // без wait в ответе берём перерыв, который уже знаем по этой игре
+                if (!result.waitSeconds) result.waitSeconds = intervalBy[gid] || 3600;
+            } else if (result.early) {
+                summary.skipped++;
+                if (lastOkBy[gid] && result.waitSeconds) {
+                    const full = Math.round((t - lastOkBy[gid]) / 1000) + result.waitSeconds;
+                    if (full >= 15 * 60 && full <= 24 * 3600) intervalBy[gid] = full;
+                }
+            } else summary.errors++;
+            const w = Math.max(60, result.waitSeconds || 3600);
+            nextBy[gid] = t + (w + 5) * 1000;
+            note(w, title);
+        }
+
+        // старые записи про игры, которых больше нет в профиле
+        for (const gid of Object.keys(nextBy)) if (!groups.has(gid)) delete nextBy[gid];
+        for (const gid of Object.keys(intervalBy)) if (!groups.has(gid)) delete intervalBy[gid];
+        for (const gid of Object.keys(lastOkBy)) if (!groups.has(gid)) delete lastOkBy[gid];
+        await chrome.storage.local.set({ [K.next]: nextBy, [K.interval]: intervalBy, [K.lastOk]: lastOkBy, [BUMP_USER_KEY]: uid });
 
         if (!isFinite(minNextWait)) minNextWait = 4 * 3600;
         summary.nextWaitSeconds = minNextWait;
+        summary.nearest = nearest;
+        summary.total = groups.size;
         return summary;
     } catch (error) {
         await logToConsole(`Не поднято: [Системная ошибка]. ${error.message}`);
         summary.errors++;
-        summary.nextWaitSeconds = 600;
+        // растущая пауза при сбоях подряд: 10, 20, 40 минут, до 2 часов; сбрасывается после успеха
+        _bumpFails = Math.min(_bumpFails + 1, 5);
+        summary.nextWaitSeconds = Math.min(7200, 600 * Math.pow(2, _bumpFails - 1));
         return summary;
     }
 }
 
-async function scheduleNext(seconds) {
+// Каждая игра поднимается по своему таймеру FunPay. Проход запускается, когда подходит срок
+// ближайшей игры, и поднимает все игры, у которых срок наступил (между ними 3 секунды).
+async function scheduleNext(seconds, summary = {}) {
     const minutes = Math.max(1, Math.ceil((seconds + 15) / 60));
     await chrome.alarms.clear(BUMP_ALARM_NAME);
     await chrome.alarms.create(BUMP_ALARM_NAME, { delayInMinutes: minutes });
-    await logToConsole(`Следующее поднятие примерно через ${formatWait(minutes * 60)}.`);
+    if (summary.total && !summary.raised && !summary.errors && summary.skipped === summary.total && summary.nearest) {
+        await logToConsole(`У всех игр (${summary.total}) ещё идёт перерыв FunPay. Ближайшая: ${summary.nearest}, через ${formatWait(minutes * 60)}.`);
+    } else {
+        await logToConsole(`Следующее поднятие примерно через ${formatWait(minutes * 60)}` + (summary.nearest ? ` (${summary.nearest}).` : '.'));
+    }
 }
 
-export async function runScheduledBump() {
+let scheduledRunning = null;
+
+export function runScheduledBump() {
+    if (scheduledRunning) return scheduledRunning;
+    scheduledRunning = (async () => {
+        const { autoBumpEnabled } = await chrome.storage.local.get(['autoBumpEnabled']);
+        if (!autoBumpEnabled) { await chrome.alarms.clear(BUMP_ALARM_NAME); return; }
+        const summary = await runBumpCycle({ scheduled: true });
+        await scheduleNext(summary.nextWaitSeconds, summary);
+    })().finally(() => { scheduledRunning = null; });
+    return scheduledRunning;
+}
+
+// Запуск браузера: восстанавливаем будильник по сохранённым срокам, без немедленного прохода.
+// Проход сразу только если срок какой-то игры уже наступил или сроков ещё нет.
+export async function restoreBumpAlarm() {
     const { autoBumpEnabled } = await chrome.storage.local.get(['autoBumpEnabled']);
-    if (!autoBumpEnabled) { await chrome.alarms.clear(BUMP_ALARM_NAME); return; }
-    const summary = await runBumpCycle();
-    await scheduleNext(summary.nextWaitSeconds);
+    if (!autoBumpEnabled) return;
+    if (await chrome.alarms.get(BUMP_ALARM_NAME)) return;
+    const uid = (await chrome.storage.local.get(BUMP_USER_KEY))[BUMP_USER_KEY];
+    const key = uid ? bumpKeys(uid).next : BUMP_NEXT_KEY;
+    const nextBy = (await chrome.storage.local.get(key))[key] || {};
+    const times = Object.values(nextBy).filter((t) => Number.isFinite(t));
+    const soonest = times.length ? Math.min(...times) : 0;
+    if (soonest > Date.now() + 60 * 1000) {
+        await chrome.alarms.create(BUMP_ALARM_NAME, { when: soonest + 15 * 1000 });
+        return;
+    }
+    await runScheduledBump();
 }
 
 export async function startAutoBump() {

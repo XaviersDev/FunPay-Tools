@@ -40,6 +40,10 @@ const EXCLUDE_KEYS = new Set([
     'fpToolsFirstOrderId',
     'fpToolsLastOrderId',
     'fpToolsLotImportProcess',
+    'fptImportLots',
+    'fptAccountPaused',
+    'fptImportState',
+    'fptImportLog',
     'fpToolsCheckRestoreLots',
     'fpToolsBlacklistUpdated',
     // --- Кэши (большие, легко перезапросятся) ---

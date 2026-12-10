@@ -488,10 +488,15 @@ async function _buildAndConfirmAutoTicket() {
     statusEl.textContent = '';
 
     try {
-        const { orderIds } = await _msg('getUnconfirmedOrders', { ageHours, maxOrders });
+        const { orderIds, totalUnconfirmed, olderCount } = await _msg('getUnconfirmedOrders', { ageHours, maxOrders });
         if (!orderIds.length) {
-            statusEl.textContent = 'Нет неподтверждённых заказов';
+            statusEl.textContent = totalUnconfirmed
+                ? `Неподтверждённых заказов ${totalUnconfirmed}, но ни один не старше ${ageHours} ч`
+                : 'Нет неподтверждённых заказов';
             return;
+        }
+        if (olderCount > orderIds.length) {
+            statusEl.textContent = `Старше ${ageHours} ч: ${olderCount}, в заявку попадут ${orderIds.length} самых старых`;
         }
         const username = _getUsername();
         const idsStr   = orderIds.join(', ');
